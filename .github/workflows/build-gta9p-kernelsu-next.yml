@@ -195,10 +195,6 @@ jobs:
             CONFIG_KSU_SAMSUNG_DEFEX=y \
             modules 2>&1 | tee "$BUNDLE/logs/kernelsu_build.log"
 
-          # Verify all symbols against matching vmlinux using KernelSU-Next's check_symbol tool
-          clang "$KSUN/kernel/tools/check_symbol.c" -o "$RUNNER_TEMP/work/check_symbol"
-          "$RUNNER_TEMP/work/check_symbol" "$KSUN/kernel/kernelsu.ko" "$OUT/vmlinux" 2>&1 | tee -a "$BUNDLE/logs/kernelsu_build.log"
-
           ls -lh "$KSUN/kernel/kernelsu.ko"
           cp "$KSUN/kernel/kernelsu.ko" "$BUNDLE/artifacts/kernelsu.ko"
           llvm-strip -d "$BUNDLE/artifacts/kernelsu.ko"
@@ -267,9 +263,6 @@ jobs:
             echo ""
             echo "=== MODINFO ==="
             modinfo "$KO"
-            echo ""
-            echo "=== KERNELSU-NEXT CHECK_SYMBOL VS VMLINUX ==="
-            "$RUNNER_TEMP/work/check_symbol" "$KO" "$OUT/vmlinux"
             echo ""
             echo "=== SYMBOL & MODVERSIONS CROSS-CHECK ==="
             python3 - "$KO" "$OUT/Module.symvers" "$OUT/vmlinux" << 'PYEOF'
