@@ -16,12 +16,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -43,9 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ab.c.R
 
-/**
- * Material 3 Expressive theme and Google Sans Flex typography matching Vdex.
- */
 internal object VdexTokens {
     fun scheme(context: Context, dark: Boolean): ColorScheme =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -125,10 +126,6 @@ internal fun VdexAppTheme(
     )
 }
 
-/**
- * Grouped card container matching Vdex BookGroup:
- * outer corners 24.dp, inner corners 4.dp, 2.dp vertical spacing.
- */
 @Composable
 internal fun VdexGroup(
     title: String? = null,
@@ -156,9 +153,6 @@ internal fun VdexGroup(
     }
 }
 
-/**
- * Single row inside a [VdexGroup], matching Vdex BookListItem.
- */
 @Composable
 internal fun VdexListItem(
     title: String,
@@ -188,16 +182,16 @@ internal fun VdexListItem(
                     Modifier
                 }
             )
-            .padding(horizontal = 18.dp, vertical = if (summary == null) 18.dp else 14.dp),
+            .padding(horizontal = 18.dp, vertical = if (summary == null) 16.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (enabled) colors.onSurfaceVariant else colors.outline,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(21.dp),
             )
         }
         Column(Modifier.weight(1f)) {
@@ -211,13 +205,46 @@ internal fun VdexListItem(
             if (summary != null) {
                 Text(
                     text = summary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
-                    maxLines = 4,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         trailing?.invoke(this)
     }
+}
+
+@Composable
+internal fun VdexSwitchItem(
+    title: String,
+    summary: String? = null,
+    icon: ImageVector? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    shape: Shape,
+    enabled: Boolean = true,
+) = VdexListItem(
+    title = title,
+    summary = summary,
+    icon = icon,
+    shape = shape,
+    enabled = enabled,
+    onClick = { onCheckedChange(!checked) },
+) {
+    val colors = MaterialTheme.colorScheme
+    Switch(
+        checked = checked,
+        onCheckedChange = if (enabled) onCheckedChange else null,
+        enabled = enabled,
+        thumbContent = {
+            Icon(
+                imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
+                contentDescription = null,
+                tint = if (checked) colors.onPrimaryContainer else colors.surfaceContainerHighest,
+                modifier = Modifier.size(14.dp),
+            )
+        },
+    )
 }
