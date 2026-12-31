@@ -12,15 +12,16 @@
 
 ## Overview
 
-VRoot Manager loads a Samsung KDP/DEFEX-patched KernelSU LKM (`v3.2.5`) into the running kernel from `shell` (`uid 2000`) through Shizuku. Root stays active until the next reboot. After a reboot, start Shizuku again and run **Install root**.
+VRoot Manager late-loads a device-matched Samsung KDP/DEFEX KernelSU-Next LKM (built from KernelSU-Next `v3.3.0-gbad09b19` for SM-X216B/gta9p `6.1.172`) into the running kernel from `shell` (`uid 2000`) through Shizuku. Root stays active until the next reboot. After a reboot, start Shizuku again and run **Install root**.
 
 This repository is a clean-room UI and pipeline rebuild of [dimashkrutoi88-lab/KSU_installer](https://github.com/dimashkrutoi88-lab/KSU_installer), translated to English, restructured into modular packages, and updated with an adaptive Material 3 Expressive interface.
 
 ## Features
 
-- **Shizuku late-load pipeline**: Extracts the bundled KernelSU LKM (`kernelsu-patched.ko`), `ksud`, and loader binary to `/data/local/tmp` and runs installation as `uid 2000` without ADB on a host PC.
+- **Shizuku late-load pipeline**: Extracts the bundled KernelSU-Next LKM (`kernelsu-patched.ko`), matching `ksud`, and loader binary to `/data/local/tmp` and runs installation as `uid 2000` without ADB on a host PC.
+- **Target-matched embedded symbols**: CI resolves every undefined symbol in the built `kernelsu.ko` from the matching gta9p `vmlinux` and patches the `cred_slot_ksu` loader's embedded symbol table before packaging the APK. This avoids `SYMTAB_FAILED` when the late-load exploit falls back to embedded addresses under `kptr_restrict=2`.
 - **Automatic RootHide install**: Bundles `modules/roothide/` as `assets/roothide.zip` and runs `ksud module install` right after KernelSU loads.
-- **Official KernelSU Manager download**: Queries the latest release from [tiann/KernelSU](https://github.com/tiann/KernelSU/releases) (currently `v3.3.2`), downloads the APK, and installs it over Shizuku (`pm install -r`).
+- **KernelSU-Next Manager download**: Queries the latest release from [KernelSU-Next/KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next/releases) (with bundled `v3.4.2` fallback), downloads the APK, and installs it over Shizuku (`pm install -r`).
 - **On-device VRoot spoofing (optional)**: Patches the downloaded APK's binary `AndroidManifest.xml` string pool to rename the app label to `VRoot` and package ID to `com.vroot.sys`, then re-signs with APK Signature Scheme v1 and v2 via `com.android.tools.build:apksig`.
 - **Responsive landscape and portrait layout**: Uses a 2-pane split on screens `>= 600dp` wide (controls on the left, live output log on the right) and a single scrollable column in portrait.
 - **Material 3 Expressive UI**: Dynamic monet palette with warm dark fallback, Google Sans Flex typography, and AOSP spring animations (`AospMotion` and `AospBounceable`).
@@ -32,8 +33,8 @@ This repository is a clean-room UI and pipeline rebuild of [dimashkrutoi88-lab/K
 ```text
 app/src/main/
 ├── assets/
-│   ├── kernelsu-patched.ko     # Samsung KDP/DEFEX-patched KernelSU v3.2.5 LKM
-│   ├── ksud                    # KernelSU userspace daemon
+│   ├── kernelsu-patched.ko     # Samsung KDP/DEFEX KernelSU-Next LKM
+│   ├── ksud                    # KernelSU-Next userspace daemon
 │   ├── roothide.zip            # Bundled RootHide module archive
 │   └── ...                     # Late-load helper binary
 ├── kotlin/ab/c/
@@ -56,7 +57,7 @@ modules/
 
 ## Requirements
 
-- Android device compatible with the bundled `kernelsu-patched.ko` (`6.1.145-android14-11`, Samsung KDP/DEFEX).
+- Samsung Galaxy Tab A9+ 5G (SM-X216B / gta9p) on firmware `X216BXXSEEZK5` (`6.1.172-android14-11-32532371-abX216BXXSEEZK5`), matching the LKM built by the `gta9p-kernelsu-next-build` workflow.
 - [Shizuku](https://shizuku.rikka.app/) running via Wireless Debugging or ADB.
 - Internet access on the device when **Auto-install KernelSU Manager** is enabled.
 
@@ -76,7 +77,7 @@ Requires JDK 17 and Android SDK 36 (`platforms;android-36`, `build-tools;36.0.0`
 ./gradlew :app:assembleDebug --no-daemon
 ```
 
-The output APK is written to `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions (`.github/workflows/build.yml`) runs the same build on every push to `main` and publishes `VRootManager-debug` as a workflow artifact.
+The output APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The device-matched payload is produced by `.github/workflows/build-gta9p-kernelsu-next.yml`; `.github/workflows/build-ksunext-apk.yml` then downloads that bundle, runs the symbol-table patch/validation, replaces the assets, and publishes `VRootManager-ksunext-debug`. `.github/workflows/build.yml` still builds a plain APK from the committed assets on pushes to `main`.
 
 ## Credits
 

@@ -71,15 +71,22 @@ jobs:
           test -f "$BUNDLE_DIR/artifacts/kernelsu.ko"
           test -f "$BUNDLE_DIR/artifacts/ksud"
           test -f "$BUNDLE_DIR/artifacts/KernelSU-Next-Manager.apk"
+          test -f "$BUNDLE_DIR/artifacts/cred_slot_ksu"
 
           cp "$BUNDLE_DIR/artifacts/kernelsu.ko" app/src/main/assets/kernelsu-patched.ko
           cp "$BUNDLE_DIR/artifacts/ksud" app/src/main/assets/ksud
           cp "$BUNDLE_DIR/artifacts/KernelSU-Next-Manager.apk" app/src/main/assets/ksunext-manager.apk
+          cp "$BUNDLE_DIR/artifacts/cred_slot_ksu" app/src/main/assets/cred_slot_ksu
 
           echo "=== Replaced assets SHA-256 ==="
-          sha256sum app/src/main/assets/kernelsu-patched.ko app/src/main/assets/ksud app/src/main/assets/ksunext-manager.apk
+          sha256sum app/src/main/assets/kernelsu-patched.ko app/src/main/assets/ksud app/src/main/assets/ksunext-manager.apk app/src/main/assets/cred_slot_ksu
           echo "=== LKM vermagic ==="
           strings app/src/main/assets/kernelsu-patched.ko | grep -m1 '^vermagic=' || true
+          echo "=== cred_slot_ksu embedded symbol validation ==="
+          python3 tools/patch_cred_slot_symbols.py \
+            --verify-only \
+            --cred-slot app/src/main/assets/cred_slot_ksu \
+            --module app/src/main/assets/kernelsu-patched.ko
 
       - name: Package RootHide module asset
         run: |
@@ -108,6 +115,7 @@ jobs:
               "assets/kernelsu-patched.ko": "app/src/main/assets/kernelsu-patched.ko",
               "assets/ksud": "app/src/main/assets/ksud",
               "assets/ksunext-manager.apk": "app/src/main/assets/ksunext-manager.apk",
+              "assets/cred_slot_ksu": "app/src/main/assets/cred_slot_ksu",
               "assets/roothide.zip": "app/src/main/assets/roothide.zip",
           }
           with zipfile.ZipFile(apk_path) as zf:
