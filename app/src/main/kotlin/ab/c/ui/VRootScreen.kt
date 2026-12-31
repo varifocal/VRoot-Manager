@@ -283,8 +283,8 @@ private fun ControlsColumn(
                 rows = listOf(
                     { shape ->
                         VdexSwitchItem(
-                            title = "Install KernelSU Manager",
-                            summary = "Fetch latest release from tiann/KernelSU after root loads",
+                            title = "Install KernelSU-Next Manager",
+                            summary = "Fetch latest release from KernelSU-Next/KernelSU-Next (falls back to bundled APK)",
                             icon = Icons.Rounded.Download,
                             checked = state.autoInstallManager,
                             onCheckedChange = onToggleAutoManager,
@@ -329,7 +329,7 @@ private fun ControlsColumn(
                     { shape ->
                         VdexListItem(
                             title = "Check root status",
-                            summary = "Verify su access, kernelsu module, and RootHide",
+                            summary = "Verify su access, KernelSU-Next module, ksud UAPI, and RootHide",
                             icon = Icons.Rounded.CheckCircle,
                             shape = shape,
                             enabled = !state.busy,
@@ -341,9 +341,9 @@ private fun ControlsColumn(
                             title = if (state.spoofManagerAsVRoot) {
                                 "Download & install spoofed VRoot"
                             } else {
-                                "Download & install KernelSU Manager"
+                                "Download & install KernelSU-Next Manager"
                             },
-                            summary = "Pull latest APK from official tiann/KernelSU GitHub release",
+                            summary = "Pull latest APK from official KernelSU-Next GitHub release",
                             icon = Icons.Rounded.Download,
                             shape = shape,
                             enabled = !state.busy,
@@ -353,7 +353,7 @@ private fun ControlsColumn(
                     { shape ->
                         VdexListItem(
                             title = "Install RootHide module",
-                            summary = "Install roothide.zip into KernelSU modules",
+                            summary = "Install roothide.zip into KernelSU-Next modules",
                             icon = Icons.Rounded.Shield,
                             shape = shape,
                             enabled = !state.busy,
@@ -446,9 +446,9 @@ private fun HeroRootCard(
         Column(Modifier.weight(1f)) {
             Text(
                 text = when (state.rootState) {
-                    RootState.LOADED -> "KernelSU active"
+                    RootState.LOADED -> "KernelSU-Next active"
                     RootState.NOT_LOADED -> "Ready to root"
-                    RootState.UNKNOWN -> "KernelSU late-load"
+                    RootState.UNKNOWN -> "KernelSU-Next late-load"
                 },
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.onSurface,
@@ -456,7 +456,7 @@ private fun HeroRootCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = state.statusMessage ?: "Late-load KSU via Shizuku (shell uid 2000)",
+                text = state.statusMessage ?: "Late-load KernelSU-Next via Shizuku (shell uid 2000)",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 maxLines = 2,

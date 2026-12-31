@@ -170,8 +170,8 @@ class MainActivity : ComponentActivity() {
                 return@Thread
             }
 
-            setStatus("Loading KernelSU via Shizuku...")
-            appendLog("Starting KernelSU late-load (shell via Shizuku)...\n")
+            setStatus("Loading KernelSU-Next via Shizuku...")
+            appendLog("Starting KernelSU-Next late-load (shell via Shizuku)...\n")
             val (ok, out) = shell.runBlocking(engine.buildInstallCommand(dir))
             appendLog(out + "\n")
 
@@ -180,14 +180,14 @@ class MainActivity : ComponentActivity() {
             val newRootState = if (loaded) RootState.LOADED else RootState.NOT_LOADED
 
             if (!loaded) {
-                finishOperation("KernelSU installation failed. Check log.", newRootState)
+                finishOperation("KernelSU-Next installation failed. Check log.", newRootState)
                 return@Thread
             }
 
             if (alreadyLoaded) {
-                appendLog("KernelSU is already loaded in this boot session.\n")
+                appendLog("KernelSU-Next is already loaded in this boot session.\n")
             } else {
-                appendLog("KernelSU module loaded successfully.\n")
+                appendLog("KernelSU-Next module loaded successfully.\n")
             }
 
             if (autoRootHide) {
@@ -197,15 +197,15 @@ class MainActivity : ComponentActivity() {
             }
 
             if (autoManager) {
-                setStatus(if (spoofVRoot) "Downloading & repacking VRoot..." else "Downloading KernelSU Manager...")
+                setStatus(if (spoofVRoot) "Downloading & repacking VRoot..." else "Downloading KernelSU-Next Manager...")
                 val (_, mgrMsg) = managerInstaller.downloadAndInstall(spoofVRoot, ::appendLog)
                 appendLog("$mgrMsg\n")
             }
 
             val summary = if (alreadyLoaded) {
-                "KernelSU active. Post-root tasks finished."
+                "KernelSU-Next active. Post-root tasks finished."
             } else {
-                "Done: KernelSU loaded and active."
+                "Done: KernelSU-Next loaded and active."
             }
             finishOperation(summary, newRootState)
         }, "vroot-install").start()
@@ -215,7 +215,7 @@ class MainActivity : ComponentActivity() {
         if (uiState.busy || !shell.hasPermission()) return
         startOperation("Checking root status...")
         Thread({
-            appendLog("Checking uid, su, /proc/modules, and RootHide...\n")
+            appendLog("Checking uid, su, ksud, /proc/modules, and RootHide...\n")
             val (_, out) = shell.runBlocking(engine.buildCheckCommand())
             appendLog(out + "\n")
             val newState = when {
@@ -224,7 +224,7 @@ class MainActivity : ComponentActivity() {
                 else -> uiState.rootState
             }
             finishOperation(
-                if (newState == RootState.LOADED) "KernelSU is active." else "KernelSU is not loaded.",
+                if (newState == RootState.LOADED) "KernelSU-Next is active." else "KernelSU-Next is not loaded.",
                 newState,
             )
         }, "vroot-check").start()
@@ -233,7 +233,7 @@ class MainActivity : ComponentActivity() {
     private fun runInstallManagerOnly() {
         if (uiState.busy || !shell.hasPermission()) return
         val spoof = uiState.spoofManagerAsVRoot
-        startOperation(if (spoof) "Fetching & repacking VRoot..." else "Fetching KernelSU Manager...")
+        startOperation(if (spoof) "Fetching & repacking VRoot..." else "Fetching KernelSU-Next Manager...")
         Thread({
             val (_, msg) = managerInstaller.downloadAndInstall(spoof, ::appendLog)
             finishOperation(msg, uiState.rootState)

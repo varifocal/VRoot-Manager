@@ -20,11 +20,12 @@ class KsuManagerInstaller(
 ) {
     companion object {
         private const val LATEST_RELEASE_API =
-            "https://api.github.com/repos/tiann/KernelSU/releases/latest"
+            "https://api.github.com/repos/KernelSU-Next/KernelSU-Next/releases/latest"
+        private const val BUNDLED_MANAGER_ASSET = "ksunext-manager.apk"
     }
 
     fun fetchLatestRelease(log: (String) -> Unit): ReleaseAssetInfo {
-        log("Querying official tiann/KernelSU latest release...\n")
+        log("Querying official KernelSU-Next/KernelSU-Next latest release...\n")
         val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
@@ -45,11 +46,11 @@ class KsuManagerInstaller(
                 val name = a.getString("name")
                 if (name.endsWith("-release.apk") || name.endsWith(".apk")) {
                     val url = a.getString("browser_download_url")
-                    log("Found $tag ($name)\n")
+                    log("Found KernelSU-Next $tag ($name)\n")
                     return ReleaseAssetInfo(tag, name, url)
                 }
             }
-            throw IllegalStateException("No APK asset found in KernelSU release $tag")
+            throw IllegalStateException("No APK asset found in KernelSU-Next release $tag")
         } finally {
             conn.disconnect()
         }
@@ -63,23 +64,23 @@ class KsuManagerInstaller(
             ?: return false to "External storage unavailable"
         val workDir = File(baseDir, "manager").apply { mkdirs() }
 
-        val release = try {
-            fetchLatestRelease(log)
-        } catch (t: Throwable) {
-            return false to "Release lookup failed: ${t.message}"
-        }
-
-        val rawApk = File(workDir, release.assetName)
-        try {
+        var releaseTag = "bundled"
+        val rawApk: File = try {
+            val release = fetchLatestRelease(log)
+            releaseTag = release.tag
+            val dest = File(workDir, release.assetName)
             log("Downloading ${release.assetName}...\n")
-            downloadFile(release.downloadUrl, rawApk)
-            log("Downloaded ${rawApk.length() / 1024} KB.\n")
+            downloadFile(release.downloadUrl, dest)
+            log("Downloaded ${dest.length() / 1024} KB.\n")
+            dest
         } catch (t: Throwable) {
-            return false to "Download failed: ${t.message}"
+            log("Online fetch failed (${t.message}); checking bundled KernelSU-Next Manager APK...\n")
+            extractBundledManager(workDir, log)
+                ?: return false to "Manager download failed and no bundled APK available: ${t.message}"
         }
 
         val apkToInstall = if (spoofAsVRoot) {
-            val spoofedApk = File(workDir, "VRoot-${release.tag}.apk")
+            val spoofedApk = File(workDir, "VRoot-Next-$releaseTag.apk")
             try {
                 AxmlSpoofer.spoofAndSign(
                     inputApk = rawApk,
@@ -88,7 +89,7 @@ class KsuManagerInstaller(
                     stealthPackage = "com.vroot.sys",
                     log = log,
                 )
-                log("Note: kernelsu-patched.ko enforces the official v2 certificate SHA-256 for manager crowning.\n")
+                log("Note: kernelsu.ko enforces the official KernelSU-Next v2 certificate SHA-256 for manager crowning.\n")
                 spoofedApk
             } catch (t: Throwable) {
                 return false to "APK repack/sign failed: ${t.message}"
@@ -107,10 +108,27 @@ class KsuManagerInstaller(
         log(out + "\n")
         val installed = ok && out.contains("Success")
         return if (installed) {
-            val label = if (spoofAsVRoot) "VRoot (${release.tag}, repacked)" else "KernelSU Manager (${release.tag})"
+            val label = if (spoofAsVRoot) {
+                "VRoot ($releaseTag, repacked)"
+            } else {
+                "KernelSU-Next Manager ($releaseTag)"
+            }
             true to "Installed $label."
         } else {
             false to "Package install failed. Check output log."
+        }
+    }
+
+    private fun extractBundledManager(workDir: File, log: (String) -> Unit): File? {
+        return try {
+            val out = File(workDir, BUNDLED_MANAGER_ASSET)
+            context.assets.open(BUNDLED_MANAGER_ASSET).use { input ->
+                FileOutputStream(out).use { os -> input.copyTo(os) }
+            }
+            log("Extracted bundled $BUNDLED_MANAGER_ASSET (${out.length() / 1024} KB).\n")
+            out
+        } catch (_: Throwable) {
+            null
         }
     }
 

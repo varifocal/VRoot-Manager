@@ -68,6 +68,7 @@ class KsuInstallerEngine(
             "cp \"\$P/ksud\" /data/local/tmp/ksud || exit 13\n" +
             "cp \"\$P/kernelsu-patched.ko\" /data/local/tmp/kernelsu-patched.ko || exit 14\n" +
             "chmod 755 \"\$D\" /data/local/tmp/ksud || exit 15\n" +
+            "/data/local/tmp/ksud -V 2>&1 || true\n" +
             "echo STAGE_OK\n" +
             "\"\$D\"\n" +
             "echo LOADER_RC=\$?\n" +
@@ -83,6 +84,8 @@ class KsuInstallerEngine(
             "if command -v su >/dev/null 2>&1; then su -c id 2>&1; " +
             "else echo 'su: not found'; fi\n" +
             "echo ---\n" +
+            "if [ -x /data/adb/ksud ]; then /data/adb/ksud -V 2>&1; " +
+            "elif [ -x /data/local/tmp/ksud ]; then /data/local/tmp/ksud -V 2>&1; fi\n" +
             "if grep -q '^kernelsu ' /proc/modules; then echo MODULE_LOADED; " +
             "else echo MODULE_MISSING; fi\n" +
             "if [ -d /data/adb/modules/roothide ]; then echo ROOTHIDE_PRESENT; " +

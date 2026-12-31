@@ -24,7 +24,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
- * Repacks a downloaded KernelSU Manager APK with a custom display label ("VRoot")
+ * Repacks a downloaded KernelSU-Next Manager APK with a custom display label ("VRoot")
  * and renamed package/authority strings in its binary AndroidManifest.xml, then
  * signs the output with APK Signature Scheme v1 + v2 via com.android.apksig.
  */
@@ -39,7 +39,10 @@ object AxmlSpoofer {
     ) {
         val unsignedApk = File(outputApk.parentFile, "vroot-unsigned.apk")
         val replacements = linkedMapOf(
+            "KernelSU Next" to displayName,
+            "KernelSU-Next" to displayName,
             "KernelSU" to displayName,
+            "com.rifsxd.ksunext" to stealthPackage,
             "me.weishu.kernelsu" to stealthPackage,
         )
 
