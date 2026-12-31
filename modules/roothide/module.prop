@@ -1,0 +1,6 @@
+id=roothide
+name=RootHide
+version=1.0
+versionCode=1
+author=opencode
+description=Hard-hide root artifacts from untrusted apps (KernelSU module)
