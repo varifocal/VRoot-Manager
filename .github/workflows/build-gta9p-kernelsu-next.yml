@@ -13,8 +13,9 @@ jobs:
     env:
       KERNEL_SRC_RELEASE_TAG: gta9p-kernel-src-6.1.172
       KSUN_REPO: https://github.com/KernelSU-Next/KernelSU-Next.git
-      KSUN_BRANCH: samsung-lateload
-      KSUN_COMMIT: bad09b19ca337ba35e052df2a7bee788b8bb7c83
+      KSUN_BRANCH: dev
+      KSUN_COMMIT: d1b97b83dec503946cb3a0c24b1b0cf24dd03f1a
+      KSUN_SAMSUNG_PATCH: tools/patches/ksun-samsung-lateload.patch
       KSUN_MANAGER_TAG: v3.4.2
       KSUN_MANAGER_APK: KernelSU_Next_v3.4.2_33355-release.apk
       KSUN_MANAGER_SHA256: 774a5511f7034a4930e881114e202319cbdc34c5aaaa5c7c6b6d2902364e4c58
@@ -173,7 +174,7 @@ jobs:
           cp "$OUT/Module.symvers" "$BUNDLE/metadata/Module.symvers"
           cp "$OUT/include/generated/utsrelease.h" "$BUNDLE/metadata/utsrelease.h"
 
-      - name: Checkout KernelSU-Next (samsung-lateload) and build kernelsu.ko
+      - name: Checkout latest KernelSU-Next dev + Samsung late-load patch and build kernelsu.ko
         run: |
           set -euo pipefail
           KSRC="$RUNNER_TEMP/work/kernel_src/common"
@@ -185,7 +186,10 @@ jobs:
           git clone "$KSUN_REPO" "$KSUN"
           git -C "$KSUN" fetch origin "$KSUN_BRANCH"
           git -C "$KSUN" checkout "$KSUN_COMMIT"
-          git -C "$KSUN" log -1 --stat
+          git -C "$KSUN" apply --index "$GITHUB_WORKSPACE/$KSUN_SAMSUNG_PATCH"
+          git -C "$KSUN" -c user.name="VRoot CI" -c user.email="ci@vroot.local" \
+            commit -m "Apply Samsung KDP/RKP/DEFEX late-load patch"
+          git -C "$KSUN" log -2 --stat
 
           make -j"$(nproc)" -C "$KSRC" O="$OUT" M="$KSUN/kernel" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
@@ -195,7 +199,6 @@ jobs:
             SEC_LOCALVERSION="$SEC_LOCALVERSION" \
             KBUILD_MODPOST_WARN=1 \
             CONFIG_KSU=m \
-            CONFIG_KSU_SAMSUNG_DEFEX=y \
             modules 2>&1 | tee "$BUNDLE/logs/kernelsu_build.log"
 
           ls -lh "$KSUN/kernel/kernelsu.ko"

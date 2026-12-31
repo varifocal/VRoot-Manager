@@ -17,8 +17,10 @@ symbols are added.
 
 The original `embedded_syms` object is only 6908 bytes, with no spare space
 before .eh_frame_hdr.  To fit all required symbols without touching adjacent
-sections, the script changes the table parser's strtoull base from 0 to 16
-(one AArch64 instruction) and writes bare hex addresses, omitting `0x`.
+sections, the script patches two AArch64 instructions in the loader's table
+parser: strtoull's base changes from 0 to 16 (omitting `0x` prefixes), and the
+parsed address is ORed with 0xffffffc000000000.  Tables can then store only
+the low 32 bits (8 hex digits) of the target kernel address.
 """
 
 from __future__ import annotations
@@ -59,6 +61,27 @@ PARSER_BASE0_PATTERN = bytes.fromhex(
 PARSER_BASE16_PATTERN = bytes.fromhex(
     "1a040091e103019102028052e0031aaaff2300f941040094"
 )
+
+# Sequence immediately after strtoull in ksuload_run:
+#   ldr x8, [sp, #0x40]    ; endptr value
+#   cbz x8, fail
+#   cmp x8, x26            ; endptr == start?
+#   b.eq fail
+#   mov x25, x0            ; parsed address
+#   cbz x0, fail
+ADDR_PARSE_SEQUENCE = bytes.fromhex(
+    "e82340f988fcffb41f011aeb40fcff54f90300aa00fcffb4"
+)
+# Replace `mov x25, x0` with `orr x25, x0, #0xffffffc000000000`
+# (AArch64 encoding 0xb25a6419, little-endian).  The table then stores only the
+# low 32 bits (8 hex digits) of addresses in the target kernel image range.
+ADDR_PARSE_HIGH_BASE_SEQUENCE = bytes.fromhex(
+    "e82340f988fcffb41f011aeb40fcff5419645ab200fcffb4"
+)
+TRUNCATED_ADDR_DIGITS = 8
+ADDR_HIGH_BASE = 0xFFFFFFC000000000
+ADDR_HIGH_MASK = 0xFFFFFFFF00000000
+ADDR_LOW32_MASK = 0x00000000FFFFFFFF
 
 
 def _cstr(data: bytes | bytearray, offset: int) -> str:
@@ -199,27 +222,38 @@ class ElfSections:
         raise ValueError(f"{self.label}: file offset 0x{file_off:x} is not in a PT_LOAD segment")
 
 
-def _parse_table_entry(line: str, context: str) -> tuple[str, int]:
+def _parse_table_entry(
+    line: str, context: str, high16: bool = False
+) -> tuple[str, int]:
     parts = line.split()
     if len(parts) != 2 or not parts[0]:
         raise ValueError(f"{context}: malformed entry {line!r}")
     name, raw_addr = parts
-    digits = raw_addr[2:] if raw_addr.lower().startswith("0x") else raw_addr
+    prefixed = raw_addr.lower().startswith("0x")
+    digits = raw_addr[2:] if prefixed else raw_addr
     if not digits or any(c not in "0123456789abcdefABCDEF" for c in digits):
         raise ValueError(f"{context}: address is not hex: {line!r}")
+    if high16 and (prefixed or len(digits) != TRUNCATED_ADDR_DIGITS):
+        raise ValueError(
+            f"{context}: expected {TRUNCATED_ADDR_DIGITS} bare hex digits: {line!r}"
+        )
     addr = int(digits, 16)
+    if high16:
+        addr |= ADDR_HIGH_BASE
     if addr == 0:
         raise ValueError(f"{context}: zero address for {name}")
     return name, addr
 
 
-def parse_embedded_table(blob: bytes) -> dict[str, int]:
+def parse_embedded_table(blob: bytes, high16: bool = False) -> dict[str, int]:
     table: dict[str, int] = {}
     text = blob.decode("ascii")
     for lineno, line in enumerate(text.splitlines(), 1):
         if not line:
             continue
-        name, addr = _parse_table_entry(line, f"embedded_syms line {lineno}")
+        name, addr = _parse_table_entry(
+            line, f"embedded_syms line {lineno}", high16=high16
+        )
         if name in table:
             raise ValueError(f"embedded_syms line {lineno}: duplicate symbol {name!r}")
         table[name] = addr
@@ -258,7 +292,8 @@ def load_cred_table(path: Path):
     if end < 0:
         raise ValueError(f"{path}: embedded_syms is not NUL-terminated")
     blob = bytes(data[file_off:end])
-    table = parse_embedded_table(blob)
+    high16 = parser_mode(data) == "base16-high32"
+    table = parse_embedded_table(blob, high16=high16)
     return data, file_off, blob, table, object_end
 
 
@@ -274,25 +309,22 @@ def load_module_undefined(path: Path) -> list[str]:
     return sorted(names)
 
 
-def build_table_blob(symbols: dict[str, int]) -> bytes:
-    # Bare hex is accepted after the loader's strtoull base is changed to 16.
-    lines = [f"{name} {addr:x}\n" for name, addr in sorted(symbols.items())]
+def build_table_blob(symbols: dict[str, int], high16: bool = True) -> bytes:
+    lines = []
+    for name, addr in sorted(symbols.items()):
+        if high16:
+            if addr & ADDR_HIGH_MASK != ADDR_HIGH_BASE:
+                raise ValueError(
+                    f"target address for {name} is outside the expected kernel "
+                    f"range: 0x{addr:x}"
+                )
+            lines.append(f"{name} {addr & ADDR_LOW32_MASK:08x}\n")
+        else:
+            lines.append(f"{name} {addr:x}\n")
     return "".join(lines).encode("ascii")
 
 
-def table_uses_compact_hex(blob: bytes) -> bool:
-    addressed = [
-        line.split()[1]
-        for line in blob.decode("ascii").splitlines()
-        if line.strip()
-    ]
-    prefixed = sum(1 for addr in addressed if addr.lower().startswith("0x"))
-    if prefixed not in (0, len(addressed)):
-        raise ValueError("embedded_syms mixes 0x-prefixed and bare hex addresses")
-    return prefixed == 0
-
-
-def parser_mode(data: bytes | bytearray) -> str:
+def parser_base_mode(data: bytes | bytearray) -> str:
     base0 = data.count(PARSER_BASE0_PATTERN)
     base16 = data.count(PARSER_BASE16_PATTERN)
     if base0 == 1 and base16 == 0:
@@ -305,17 +337,57 @@ def parser_mode(data: bytes | bytearray) -> str:
     )
 
 
-def enable_hex_parser(data: bytearray) -> str:
-    mode = parser_mode(data)
-    if mode == "base16":
-        return "already base16"
-    offset = data.find(PARSER_BASE0_PATTERN)
-    if offset < 0:
-        raise ValueError("could not locate strtoull parser instruction")
-    data[offset:offset + len(PARSER_BASE0_PATTERN)] = PARSER_BASE16_PATTERN
-    if parser_mode(data) != "base16":
-        raise ValueError("failed to patch strtoull base to 16")
-    return f"patched mov w2, wzr -> mov w2, #0x10 at file offset 0x{offset + 8:x}"
+def parser_high_base_enabled(data: bytes | bytearray) -> bool:
+    original = data.count(ADDR_PARSE_SEQUENCE)
+    patched = data.count(ADDR_PARSE_HIGH_BASE_SEQUENCE)
+    if original == 1 and patched == 0:
+        return False
+    if original == 0 and patched == 1:
+        return True
+    raise ValueError(
+        "unexpected parsed-address instruction sequence in cred_slot_ksu "
+        f"(original matches={original}, high-base matches={patched})"
+    )
+
+
+def parser_mode(data: bytes | bytearray) -> str:
+    base = parser_base_mode(data)
+    high_base = parser_high_base_enabled(data)
+    if base == "base0" and high_base:
+        raise ValueError("high address base is enabled without base16 parser")
+    if base == "base0":
+        return "base0"
+    return "base16-high32" if high_base else "base16"
+
+
+def enable_compact_parser(data: bytearray) -> str:
+    notes = []
+    base = parser_base_mode(data)
+    if base == "base0":
+        offset = data.find(PARSER_BASE0_PATTERN)
+        if offset < 0:
+            raise ValueError("could not locate strtoull parser instruction")
+        data[offset:offset + len(PARSER_BASE0_PATTERN)] = PARSER_BASE16_PATTERN
+        notes.append(
+            f"patched strtoull base at file offset 0x{offset + 8:x}"
+        )
+    else:
+        notes.append("strtoull base already 16")
+
+    if not parser_high_base_enabled(data):
+        offset = data.find(ADDR_PARSE_SEQUENCE)
+        if offset < 0:
+            raise ValueError("could not locate parsed-address instruction")
+        data[offset:offset + len(ADDR_PARSE_SEQUENCE)] = ADDR_PARSE_HIGH_BASE_SEQUENCE
+        notes.append(
+            f"patched high address base OR at file offset 0x{offset + 16:x}"
+        )
+    else:
+        notes.append("high address base OR already enabled")
+
+    if parser_mode(data) != "base16-high32":
+        raise ValueError("failed to patch loader compact address parser")
+    return "; ".join(notes)
 
 
 def sha256_bytes(data: bytes | bytearray) -> str:
@@ -337,15 +409,33 @@ def verify_embedded_table(
     target_symbols: dict[str, int] | None,
     expected_symbols: dict[str, int] | None = None,
 ) -> dict[str, int]:
+    mode = parser_mode(data)
+    high16 = mode == "base16-high32"
     end = data.find(b"\0", file_off, object_end)
     if end < 0:
         raise ValueError("embedded_syms is not NUL-terminated within its object")
     blob = bytes(data[file_off:end])
-    table = parse_embedded_table(blob)
-    if parser_mode(data) == "base16" and not table_uses_compact_hex(blob):
+    table = parse_embedded_table(blob, high16=high16)
+
+    addressed = [
+        line.split()[1]
+        for line in blob.decode("ascii").splitlines()
+        if line.strip()
+    ]
+    prefixed = sum(1 for addr in addressed if addr.lower().startswith("0x"))
+    if prefixed not in (0, len(addressed)):
+        raise ValueError("embedded_syms mixes 0x-prefixed and bare hex addresses")
+    if mode in ("base16", "base16-high32") and prefixed:
         raise ValueError("hex parser is enabled but table still uses 0x prefixes")
-    if parser_mode(data) == "base0" and table_uses_compact_hex(blob):
+    if mode == "base0" and not prefixed:
         raise ValueError("table uses bare hex but loader parser base is still 0")
+    if mode == "base16-high32" and any(
+        len(addr) != TRUNCATED_ADDR_DIGITS for addr in addressed
+    ):
+        raise ValueError(
+            "high-base parser is enabled but table does not use "
+            f"{TRUNCATED_ADDR_DIGITS}-digit addresses"
+        )
 
     missing = sorted(required - set(table))
     if missing:
@@ -524,7 +614,7 @@ def main() -> int:
             f"(need {end - object_end} fewer bytes)"
         )
 
-    parser_note = enable_hex_parser(data)
+    parser_note = enable_compact_parser(data)
 
     # In-place overwrite.  The loader stops at the first NUL; clear the rest of
     # the original embedded_syms object so no stale symbol text remains.
