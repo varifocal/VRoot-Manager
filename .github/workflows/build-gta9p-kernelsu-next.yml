@@ -1,0 +1,336 @@
+name: Build Device-Matched KernelSU-Next for SM-X216B (gta9p 6.1.172)
+
+on:
+  push:
+    branches:
+      - gta9p-kernelsu-next-build
+  workflow_dispatch:
+
+jobs:
+  build-gta9p-kernelsu-next:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      KERNEL_SRC_RELEASE_TAG: gta9p-kernel-src-6.1.172
+      KSUN_REPO: https://github.com/KernelSU-Next/KernelSU-Next.git
+      KSUN_BRANCH: samsung-lateload
+      KSUN_COMMIT: bad09b19ca337ba35e052df2a7bee788b8bb7c83
+      KSUN_MANAGER_TAG: v3.4.2
+      KSUN_MANAGER_APK: KernelSU_Next_v3.4.2_33355-release.apk
+      KSUN_MANAGER_SHA256: 774a5511f7034a4930e881114e202319cbdc34c5aaaa5c7c6b6d2902364e4c58
+      CLANG_VERSION: r487747c
+      CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz
+      ANDROID_RELEASE: android14
+      KMI_GENERATION: "11"
+      SEC_LOCALVERSION: 32532371-abX216BXXSEEZK5
+      EXPECTED_UTS: 6.1.172-android14-11-32532371-abX216BXXSEEZK5
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+          df -h
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev dwarves \
+            cpio rsync kmod lz4 xz-utils zstd python3 git curl zip unzip \
+            binutils-aarch64-linux-gnu clang llvm libclang-dev pkg-config \
+            apksigner aapt openjdk-17-jre-headless
+
+      - name: Setup Android NDK r29 for ksud
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r29
+
+      - name: Prepare workspace directories
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"/{kernel_src,out,clang,bundle/{artifacts,config,metadata,logs,source,patches}}
+
+      - name: Download Samsung OSRC 6.1.172 common kernel source and running config
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$KERNEL_SRC_RELEASE_TAG" \
+            -R "${{ github.repository }}" \
+            -p "gta9p-common-6.1.172.tar.gz" \
+            -p "running_device.config" \
+            -D "$RUNNER_TEMP/work"
+          tar -xzf "$RUNNER_TEMP/work/gta9p-common-6.1.172.tar.gz" -C "$RUNNER_TEMP/work/kernel_src"
+          ls -la "$RUNNER_TEMP/work/kernel_src/common"
+          head -n 6 "$RUNNER_TEMP/work/kernel_src/common/Makefile"
+
+      - name: Download AOSP Clang r487747c (Clang 17.0.2)
+        run: |
+          curl -fSL "$CLANG_URL" -o "$RUNNER_TEMP/work/clang-r487747c.tar.gz"
+          tar -xzf "$RUNNER_TEMP/work/clang-r487747c.tar.gz" -C "$RUNNER_TEMP/work/clang"
+          "$RUNNER_TEMP/work/clang/bin/clang" --version
+          "$RUNNER_TEMP/work/clang/bin/ld.lld" --version
+
+      - name: Configure kernel from exact device config and GKI symbol list
+        run: |
+          set -euo pipefail
+          KSRC="$RUNNER_TEMP/work/kernel_src/common"
+          OUT="$RUNNER_TEMP/work/out"
+          BUNDLE="$RUNNER_TEMP/work/bundle"
+          export PATH="$RUNNER_TEMP/work/clang/bin:$PATH"
+
+          # Generate abi_symbollist.raw from Samsung OSRC android/abi_gki_aarch64*
+          python3 - "$KSRC/android" "$OUT/abi_symbollist.raw" "$KSRC/abi_symbollist.raw" << 'PYEOF'
+          import glob, os, sys
+          android_dir, out_raw, src_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+          syms = set()
+          for path in sorted(glob.glob(os.path.join(android_dir, "abi_gki_aarch64*"))):
+              base = os.path.basename(path)
+              if base.endswith(".stg") or base.endswith(".allowed_breaks") or "type_visibility" in base:
+                  continue
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  for line in f:
+                      s = line.strip()
+                      if not s or s.startswith("#") or s.startswith("["):
+                          continue
+                      syms.add(s)
+          data = "\n".join(sorted(syms)) + "\n"
+          for dst in (out_raw, src_raw):
+              with open(dst, "w", encoding="utf-8") as f:
+                  f.write(data)
+          print(f"Generated abi_symbollist.raw with {len(syms)} symbols")
+          PYEOF
+
+          cp "$RUNNER_TEMP/work/running_device.config" "$BUNDLE/config/original.config"
+          cp "$RUNNER_TEMP/work/running_device.config" "$OUT/.config"
+
+          export android_release="$ANDROID_RELEASE"
+          export kmi_generation="$KMI_GENERATION"
+          export SEC_LOCALVERSION="$SEC_LOCALVERSION"
+
+          # Run olddefconfig to normalize against exact 6.1.172 Kconfig
+          make -C "$KSRC" O="$OUT" \
+            ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            olddefconfig
+
+          cp "$OUT/.config" "$BUNDLE/config/final.config"
+          diff -u "$BUNDLE/config/original.config" "$BUNDLE/config/final.config" > "$BUNDLE/config/config.diff" || true
+
+          echo "=== Verifying required kernel config options ==="
+          grep -E '^(CONFIG_MODULES|CONFIG_MODVERSIONS|CONFIG_KALLSYMS|CONFIG_KALLSYMS_ALL|CONFIG_KPROBES|CONFIG_EXT4_FS|CONFIG_SECURITY_DEFEX|CONFIG_CFI_CLANG|CONFIG_LTO_NONE|CONFIG_TRIM_UNUSED_KSYMS)=' "$OUT/.config" | sort
+
+      - name: Build full matching kernel (vmlinux, Image, modules, Module.symvers)
+        run: |
+          set -euo pipefail
+          KSRC="$RUNNER_TEMP/work/kernel_src/common"
+          OUT="$RUNNER_TEMP/work/out"
+          BUNDLE="$RUNNER_TEMP/work/bundle"
+          export PATH="$RUNNER_TEMP/work/clang/bin:$PATH"
+
+          export android_release="$ANDROID_RELEASE"
+          export kmi_generation="$KMI_GENERATION"
+          export SEC_LOCALVERSION="$SEC_LOCALVERSION"
+
+          make -j"$(nproc)" -C "$KSRC" O="$OUT" \
+            ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            Image vmlinux modules 2>&1 | tee "$BUNDLE/logs/kernel_build.log"
+
+          echo "=== Verify kernel build outputs ==="
+          ls -lh "$OUT/vmlinux" "$OUT/Module.symvers" "$OUT/arch/arm64/boot/Image"
+          cat "$OUT/include/generated/utsrelease.h"
+          wc -l "$OUT/Module.symvers"
+          grep -q "\"$EXPECTED_UTS\"" "$OUT/include/generated/utsrelease.h"
+
+          # Record kernel build metadata
+          {
+            echo "Target Device: Samsung Galaxy Tab A9+ 5G (SM-X216B / gta9p)"
+            echo "Target Firmware: X216BXXSEEZK5"
+            echo "Expected UTS_RELEASE: $EXPECTED_UTS"
+            echo "Built UTS_RELEASE: $(cat "$OUT/include/generated/utsrelease.h")"
+            echo "Kernel Makefile Version: $(head -n 4 "$KSRC/Makefile" | tr '\n' ' ')"
+            echo "Clang Version: $(clang --version | head -n 1)"
+            echo "LLD Version: $(ld.lld --version | head -n 1)"
+            echo "Config SHA-256 (original): $(sha256sum "$BUNDLE/config/original.config" | awk '{print $1}')"
+            echo "Config SHA-256 (final): $(sha256sum "$BUNDLE/config/final.config" | awk '{print $1}')"
+            echo "vmlinux SHA-256: $(sha256sum "$OUT/vmlinux" | awk '{print $1}')"
+            echo "Module.symvers SHA-256: $(sha256sum "$OUT/Module.symvers" | awk '{print $1}')"
+            echo "Module.symvers symbol count: $(wc -l < "$OUT/Module.symvers")"
+          } > "$BUNDLE/metadata/kernel_build_info.txt"
+
+          cp "$OUT/Module.symvers" "$BUNDLE/metadata/Module.symvers"
+          cp "$OUT/include/generated/utsrelease.h" "$BUNDLE/metadata/utsrelease.h"
+
+      - name: Checkout KernelSU-Next (samsung-lateload) and build kernelsu.ko
+        run: |
+          set -euo pipefail
+          KSRC="$RUNNER_TEMP/work/kernel_src/common"
+          OUT="$RUNNER_TEMP/work/out"
+          BUNDLE="$RUNNER_TEMP/work/bundle"
+          KSUN="$RUNNER_TEMP/work/KernelSU-Next"
+          export PATH="$RUNNER_TEMP/work/clang/bin:$PATH"
+
+          git clone "$KSUN_REPO" "$KSUN"
+          git -C "$KSUN" fetch origin "$KSUN_BRANCH"
+          git -C "$KSUN" checkout "$KSUN_COMMIT"
+          git -C "$KSUN" log -1 --stat
+
+          export android_release="$ANDROID_RELEASE"
+          export kmi_generation="$KMI_GENERATION"
+          export SEC_LOCALVERSION="$SEC_LOCALVERSION"
+
+          make -j"$(nproc)" -C "$KSRC" O="$OUT" M="$KSUN/kernel" \
+            ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            CONFIG_KSU=m \
+            CONFIG_KSU_SAMSUNG_DEFEX=y \
+            modules 2>&1 | tee "$BUNDLE/logs/kernelsu_build.log"
+
+          ls -lh "$KSUN/kernel/kernelsu.ko"
+          cp "$KSUN/kernel/kernelsu.ko" "$BUNDLE/artifacts/kernelsu.ko"
+
+      - name: Build ksud (aarch64-linux-android) from matching commit
+        run: |
+          set -euo pipefail
+          KSUN="$RUNNER_TEMP/work/KernelSU-Next"
+          BUNDLE="$RUNNER_TEMP/work/bundle"
+          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          LLVM_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+          rustup update stable
+          rustup target add aarch64-linux-android
+
+          # Assemble AArch64 LKM bootstrap object as in upstream ksud.yml
+          clang --target=aarch64-linux-gnu -c -nostdlib \
+            -o "$KSUN/userspace/ksud/.lkm_image_bootstrap.o" \
+            "$KSUN/userspace/ksud/src/lkm_image_bootstrap.S"
+
+          export ANDROID_NDK_HOME="$NDK"
+          export ANDROID_NDK_ROOT="$NDK"
+          export CC_aarch64_linux_android="$LLVM_BIN/aarch64-linux-android31-clang"
+          export CXX_aarch64_linux_android="$LLVM_BIN/aarch64-linux-android31-clang++"
+          export AR_aarch64_linux_android="$LLVM_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LLVM_BIN/aarch64-linux-android31-clang"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android -I$SYSROOT/usr/include"
+
+          cargo build --target aarch64-linux-android --release \
+            --manifest-path "$KSUN/userspace/ksud/Cargo.toml" \
+            2>&1 | tee "$BUNDLE/logs/userspace_build.log"
+
+          cp "$KSUN/userspace/ksud/target/aarch64-linux-android/release/ksud" "$BUNDLE/artifacts/ksud"
+          ls -lh "$BUNDLE/artifacts/ksud"
+
+      - name: Obtain and verify official KernelSU-Next Manager APK
+        run: |
+          set -euo pipefail
+          BUNDLE="$RUNNER_TEMP/work/bundle"
+          curl -fSL "https://github.com/KernelSU-Next/KernelSU-Next/releases/download/${KSUN_MANAGER_TAG}/${KSUN_MANAGER_APK}" \
+            -o "$BUNDLE/artifacts/KernelSU-Next-Manager.apk"
+          echo "${KSUN_MANAGER_SHA256}  $BUNDLE/artifacts/KernelSU-Next-Manager.apk" | sha256sum -c -
+
+      - name: Static validation of kernelsu.ko, ksud, and Manager APK
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/work/out"
+          BUNDLE="$RUNNER_TEMP/work/bundle"
+          KO="$BUNDLE/artifacts/kernelsu.ko"
+          KSUD="$BUNDLE/artifacts/ksud"
+          APK="$BUNDLE/artifacts/KernelSU-Next-Manager.apk"
+
+          # Validate kernel module
+          {
+            echo "=== FILE ==="
+            file "$KO"
+            echo ""
+            echo "=== READELF -h ==="
+            readelf -h "$KO"
+            echo ""
+            echo "=== MODINFO ==="
+            modinfo "$KO"
+            echo ""
+            echo "=== SYMBOL & MODVERSIONS CROSS-CHECK ==="
+            python3 - "$KO" "$OUT/Module.symvers" << 'PYEOF'
+          import subprocess, sys, struct
+
+          ko, symvers_path = sys.argv[1], sys.argv[2]
+          symvers = {}
+          with open(symvers_path, "r") as f:
+              for line in f:
+                  parts = line.strip().split()
+                  if len(parts) >= 2:
+                      symvers[parts[1]] = int(parts[0], 16)
+
+          # Check undefined symbols via nm -u
+          nm_out = subprocess.check_output(["nm", "-u", ko], text=True)
+          undef = [l.split()[-1] for l in nm_out.splitlines() if l.strip()]
+          missing_undef = [s for s in undef if s not in symvers]
+          print(f"Undefined symbols in kernelsu.ko: {len(undef)}")
+          print(f"Undefined symbols missing from Module.symvers: {len(missing_undef)}")
+          if missing_undef:
+              print("MISSING:", missing_undef)
+
+          # Parse __versions section (each entry is 64 bytes: 8-byte CRC + 56-byte name)
+          objcopy_out = subprocess.check_output(
+              ["objcopy", "--dump-section", "__versions=/dev/stdout", ko, "/dev/null"]
+          )
+          count = len(objcopy_out) // 64
+          mismatches = []
+          matched = 0
+          for i in range(count):
+              chunk = objcopy_out[i*64:(i+1)*64]
+              crc = struct.unpack("<Q", chunk[:8])[0] & 0xffffffff
+              name = chunk[8:].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+              if not name:
+                  continue
+              expected = symvers.get(name)
+              if expected is None:
+                  mismatches.append((name, hex(crc), "NOT_IN_SYMVERS"))
+              elif expected != crc:
+                  mismatches.append((name, hex(crc), hex(expected)))
+              else:
+                  matched += 1
+          print(f"__versions entries checked: {matched} matched, {len(mismatches)} mismatched")
+          if mismatches:
+              print("MISMATCHES:", mismatches)
+              sys.exit(1)
+          if missing_undef:
+              sys.exit(1)
+          print("PASS: All module symbols and modversions CRCs match Module.symvers exactly.")
+          PYEOF
+          } > "$BUNDLE/metadata/module_validation.txt"
+          cat "$BUNDLE/metadata/module_validation.txt"
+
+          # Validate userspace (ksud + Manager APK)
+          {
+            echo "=== KSUD FILE ==="
+            file "$KSUD"
+            echo ""
+            echo "=== KSUD READELF -h ==="
+            readelf -h "$KSUD"
+            echo ""
+            echo "=== KSUD READELF -d (dynamic) ==="
+            readelf -d "$KSUD" || true
+            echo ""
+            echo "=== KSUD VERSION STRINGS ==="
+            strings "$KSUD" | grep -E '^(3[0-9]{4}|v3\.[0-9]|KernelSU)' | head -n 30 || true
+            echo ""
+            echo "=== MANAGER APK BADGING ==="
+            aapt dump badging "$APK" | head -n 20 || true
+            echo ""
+            echo "=== MANAGER APK SIGNING CERTS ==="
+            apksigner verify --verbose --print-certs "$APK"
+          } > "$BUNDLE/metadata/userspace_validation.txt"
+          cat "$BUNDLE/metadata/userspace_validation.txt"
+
+          # Compute SHA256SUMS of artifacts
+          (cd "$BUNDLE/artifacts" && sha256sum kernelsu.ko ksud KernelSU-Next-Manager.apk) > "$BUNDLE/metadata/SHA256SUMS"
+          cat "$BUNDLE/metadata/SHA256SUMS"
+
+      - name: Upload built bundle artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gta9p-kernelsu-next-bundle
+          path: ${{ runner.temp }}/work/bundle/
+          retention-days: 14
