@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Patch cred_slot_ksu's embedded kernel symbol table for a target build.
+"""Patch cred_slot_ksu's embedded kernel symbol table for SM-X216B X216BXXSEEZK5.
 
 cred_slot_ksu cannot read runtime addresses from /proc/kallsyms when
 kptr_restrict=2 and the process has no CAP_SYSLOG.  It therefore falls back
-to a newline-delimited `name 0xaddress` table stored in .rodata at
-`embedded_syms`.  That table was generated for a different kernel build, so
-late-loading a newly built kernelsu.ko fails with SYMTAB_FAILED whenever the
+to a newline-delimited `name address` table stored in .rodata at
+`embedded_syms`.  That table was generated for the target X216BXXSEEZK5 kernel,
+so late-loading a rebuilt kernelsu.ko fails with SYMTAB_FAILED whenever the
 module has undefined symbols which are missing from the old table.
 
-This script resolves every undefined symbol in kernelsu.ko (plus the few
-symbols looked up directly by the loader) from the matching vmlinux and
-rewrites the table in place.  The replacement string must fit in the original
-allocated read-only PT_LOAD segment before the executable segment.
+The CI-built vmlinux has a different layout from the official target kernel,
+so its addresses must not be used here.  Instead this script merges the
+module's required symbols from the checked-in authoritative target map that
+was recovered from the official X216BXXSEEZK5 boot.img kallsyms.  All original
+target entries are verified against that map, and only the newly required
+symbols are added.
+
+The original `embedded_syms` object is only 6908 bytes, with no spare space
+before .eh_frame_hdr.  To fit all required symbols without touching adjacent
+sections, the script changes the table parser's strtoull base from 0 to 16
+(one AArch64 instruction) and writes bare hex addresses, omitting `0x`.
 """
 
 from __future__ import annotations
@@ -21,7 +28,6 @@ import hashlib
 import os
 import shutil
 import struct
-import subprocess
 import sys
 from pathlib import Path
 
@@ -34,6 +40,25 @@ PT_LOAD = 1
 
 # Looked up by name inside the loader independently of kernelsu.ko's symtab.
 EXTRA_REQUIRED_SYMBOLS = ("commit_creds", "prepare_creds")
+TARGET_FINGERPRINT_SYMBOLS = {
+    "prepare_creds": 0xFFFFFFC0080E53C4,
+    "commit_creds": 0xFFFFFFC0080E596C,
+}
+
+# Sequence in ksuload_run around its embedded_syms parser:
+#   add x26, x0, #1
+#   add x1, sp, #0x40
+#   mov w2, wzr            <-- strtoull base argument
+#   mov x0, x26
+#   str xzr, [sp, #0x40]
+#   bl  strtoull@plt
+PARSER_BASE0_PATTERN = bytes.fromhex(
+    "1a040091e1030191e2031f2ae0031aaaff2300f941040094"
+)
+# mov w2, #0x10 (AArch64 encoding 0x52800202, little-endian)
+PARSER_BASE16_PATTERN = bytes.fromhex(
+    "1a040091e103019102028052e0031aaaff2300f941040094"
+)
 
 
 def _cstr(data: bytes | bytearray, offset: int) -> str:
@@ -141,9 +166,9 @@ class ElfSections:
                     st_info >> 4,
                 )
 
-    def symbol_file_offset(self, name: str) -> tuple[int, int]:
+    def symbol_file_offset(self, name: str) -> tuple[int, int, int]:
         matches = []
-        for sym_name, shndx, value, _size, _type, _bind in self.symbols():
+        for sym_name, shndx, value, size, _type, _bind in self.symbols():
             if sym_name != name:
                 continue
             if shndx == SHN_UNDEF or shndx >= len(self.sections):
@@ -152,11 +177,17 @@ class ElfSections:
             if not (sec["addr"] <= value < sec["addr"] + sec["size"]):
                 continue
             file_off = sec["offset"] + (value - sec["addr"])
-            matches.append((file_off, shndx))
+            matches.append((file_off, shndx, size))
         if not matches:
             raise ValueError(f"{self.label}: symbol {name!r} has no file-backed section")
         if len(set(matches)) != 1:
             raise ValueError(f"{self.label}: symbol {name!r} is ambiguous: {matches}")
+        file_off, shndx, size = matches[0]
+        if size <= 0:
+            raise ValueError(f"{self.label}: symbol {name!r} has invalid size {size}")
+        sec = self.sections[shndx]
+        if file_off + size > len(self.data) or file_off + size > sec["offset"] + sec["size"]:
+            raise ValueError(f"{self.label}: symbol {name!r} exceeds its section")
         return matches[0]
 
     def load_segment_for_file_offset(self, file_off: int):
@@ -168,37 +199,67 @@ class ElfSections:
         raise ValueError(f"{self.label}: file offset 0x{file_off:x} is not in a PT_LOAD segment")
 
 
+def _parse_table_entry(line: str, context: str) -> tuple[str, int]:
+    parts = line.split()
+    if len(parts) != 2 or not parts[0]:
+        raise ValueError(f"{context}: malformed entry {line!r}")
+    name, raw_addr = parts
+    digits = raw_addr[2:] if raw_addr.lower().startswith("0x") else raw_addr
+    if not digits or any(c not in "0123456789abcdefABCDEF" for c in digits):
+        raise ValueError(f"{context}: address is not hex: {line!r}")
+    addr = int(digits, 16)
+    if addr == 0:
+        raise ValueError(f"{context}: zero address for {name}")
+    return name, addr
+
+
 def parse_embedded_table(blob: bytes) -> dict[str, int]:
     table: dict[str, int] = {}
     text = blob.decode("ascii")
     for lineno, line in enumerate(text.splitlines(), 1):
         if not line:
             continue
-        parts = line.split()
-        if len(parts) != 2 or not parts[0]:
-            raise ValueError(f"embedded_syms line {lineno}: malformed entry {line!r}")
-        name, raw_addr = parts
-        if not raw_addr.startswith(("0x", "0X")):
-            raise ValueError(f"embedded_syms line {lineno}: address is not hex: {line!r}")
-        addr = int(raw_addr, 16)
-        if addr == 0:
-            raise ValueError(f"embedded_syms line {lineno}: zero address for {name}")
+        name, addr = _parse_table_entry(line, f"embedded_syms line {lineno}")
+        if name in table:
+            raise ValueError(f"embedded_syms line {lineno}: duplicate symbol {name!r}")
         table[name] = addr
+    return table
+
+
+def load_target_symbols(path: Path) -> dict[str, int]:
+    table: dict[str, int] = {}
+    for lineno, raw_line in enumerate(path.read_text(encoding="ascii").splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, addr = _parse_table_entry(line, f"{path} line {lineno}")
+        if name in table:
+            raise ValueError(f"{path} line {lineno}: duplicate symbol {name!r}")
+        table[name] = addr
+    if not table:
+        raise ValueError(f"{path}: no target symbols found")
+    for name, expected in TARGET_FINGERPRINT_SYMBOLS.items():
+        actual = table.get(name)
+        if actual != expected:
+            raise ValueError(
+                f"{path}: target fingerprint mismatch for {name}: "
+                f"got {actual if actual is None else hex(actual)}, "
+                f"expected 0x{expected:x}"
+            )
     return table
 
 
 def load_cred_table(path: Path):
     data = bytearray(path.read_bytes())
     elf = ElfSections(data, str(path))
-    file_off, _shndx = elf.symbol_file_offset("embedded_syms")
-    end = data.find(b"\0", file_off)
+    file_off, _shndx, symbol_size = elf.symbol_file_offset("embedded_syms")
+    object_end = file_off + symbol_size
+    end = data.find(b"\0", file_off, object_end)
     if end < 0:
         raise ValueError(f"{path}: embedded_syms is not NUL-terminated")
     blob = bytes(data[file_off:end])
     table = parse_embedded_table(blob)
-    ph = elf.load_segment_for_file_offset(file_off)
-    segment_end = ph["offset"] + ph["filesz"]
-    return data, file_off, blob, table, segment_end
+    return data, file_off, blob, table, object_end
 
 
 def load_module_undefined(path: Path) -> list[str]:
@@ -213,68 +274,48 @@ def load_module_undefined(path: Path) -> list[str]:
     return sorted(names)
 
 
-def find_nm(explicit: str | None) -> str:
-    if explicit:
-        return explicit
-    for candidate in ("llvm-nm", "nm"):
-        found = shutil.which(candidate)
-        if found:
-            return found
-    raise FileNotFoundError("llvm-nm/nm not found; pass --nm")
-
-
-def resolve_symbols(vmlinux: Path, required: set[str], nm: str) -> tuple[dict[str, int], list[str]]:
-    proc = subprocess.run(
-        [nm, "--defined-only", str(vmlinux)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"{nm} failed on {vmlinux} (rc={proc.returncode}): {proc.stderr.strip()}"
-        )
-
-    candidates: dict[str, tuple[bool, int, str]] = {}
-    ambiguous: set[str] = set()
-    for line in proc.stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 3:
-            continue
-        try:
-            addr = int(parts[0], 16)
-        except ValueError:
-            continue
-        typ, name = parts[1], parts[2]
-        if name not in required or addr == 0:
-            continue
-        is_global = typ.isupper()
-        previous = candidates.get(name)
-        if previous is None:
-            candidates[name] = (is_global, addr, typ)
-        elif previous[1] != addr:
-            if is_global and not previous[0]:
-                candidates[name] = (is_global, addr, typ)
-            elif is_global == previous[0]:
-                ambiguous.add(name)
-
-    missing = sorted(required - set(candidates))
-    if missing:
-        raise ValueError(
-            "symbols missing from vmlinux: " + ", ".join(missing)
-        )
-    if ambiguous:
-        raise ValueError(
-            "ambiguous duplicate vmlinux symbols: " + ", ".join(sorted(ambiguous))
-        )
-
-    return {name: value[1] for name, value in candidates.items()}, sorted(ambiguous)
-
-
 def build_table_blob(symbols: dict[str, int]) -> bytes:
-    lines = [f"{name} 0x{addr:x}\n" for name, addr in sorted(symbols.items())]
+    # Bare hex is accepted after the loader's strtoull base is changed to 16.
+    lines = [f"{name} {addr:x}\n" for name, addr in sorted(symbols.items())]
     return "".join(lines).encode("ascii")
+
+
+def table_uses_compact_hex(blob: bytes) -> bool:
+    addressed = [
+        line.split()[1]
+        for line in blob.decode("ascii").splitlines()
+        if line.strip()
+    ]
+    prefixed = sum(1 for addr in addressed if addr.lower().startswith("0x"))
+    if prefixed not in (0, len(addressed)):
+        raise ValueError("embedded_syms mixes 0x-prefixed and bare hex addresses")
+    return prefixed == 0
+
+
+def parser_mode(data: bytes | bytearray) -> str:
+    base0 = data.count(PARSER_BASE0_PATTERN)
+    base16 = data.count(PARSER_BASE16_PATTERN)
+    if base0 == 1 and base16 == 0:
+        return "base0"
+    if base0 == 0 and base16 == 1:
+        return "base16"
+    raise ValueError(
+        "unexpected strtoull parser pattern in cred_slot_ksu "
+        f"(base0 matches={base0}, base16 matches={base16})"
+    )
+
+
+def enable_hex_parser(data: bytearray) -> str:
+    mode = parser_mode(data)
+    if mode == "base16":
+        return "already base16"
+    offset = data.find(PARSER_BASE0_PATTERN)
+    if offset < 0:
+        raise ValueError("could not locate strtoull parser instruction")
+    data[offset:offset + len(PARSER_BASE0_PATTERN)] = PARSER_BASE16_PATTERN
+    if parser_mode(data) != "base16":
+        raise ValueError("failed to patch strtoull base to 16")
+    return f"patched mov w2, wzr -> mov w2, #0x10 at file offset 0x{offset + 8:x}"
 
 
 def sha256_bytes(data: bytes | bytearray) -> str:
@@ -288,61 +329,86 @@ def write_text_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def verify_output(
+def verify_embedded_table(
     data: bytes | bytearray,
     file_off: int,
-    symbols: dict[str, int],
+    object_end: int,
     required: set[str],
-    segment_end: int,
-) -> None:
-    end = data.find(b"\0", file_off)
+    target_symbols: dict[str, int] | None,
+    expected_symbols: dict[str, int] | None = None,
+) -> dict[str, int]:
+    end = data.find(b"\0", file_off, object_end)
     if end < 0:
-        raise ValueError("patched embedded_syms is not NUL-terminated")
-    if end + 1 > segment_end:
-        raise ValueError(
-            f"patched table ends at 0x{end + 1:x}, beyond PT_LOAD end 0x{segment_end:x}"
-        )
-    table = parse_embedded_table(bytes(data[file_off:end]))
+        raise ValueError("embedded_syms is not NUL-terminated within its object")
+    blob = bytes(data[file_off:end])
+    table = parse_embedded_table(blob)
+    if parser_mode(data) == "base16" and not table_uses_compact_hex(blob):
+        raise ValueError("hex parser is enabled but table still uses 0x prefixes")
+    if parser_mode(data) == "base0" and table_uses_compact_hex(blob):
+        raise ValueError("table uses bare hex but loader parser base is still 0")
+
     missing = sorted(required - set(table))
     if missing:
-        raise ValueError("patched table is missing: " + ", ".join(missing))
-    mismatched = sorted(
-        name for name in required if table.get(name) != symbols[name]
-    )
-    if mismatched:
-        raise ValueError("patched table has wrong values for: " + ", ".join(mismatched))
+        raise ValueError("embedded table is missing required symbols: " + ", ".join(missing))
+    if expected_symbols is not None:
+        mismatched = sorted(
+            name for name in required if table.get(name) != expected_symbols[name]
+        )
+        if mismatched:
+            raise ValueError("embedded table has wrong values for: " + ", ".join(mismatched))
+    if target_symbols is not None:
+        unknown = sorted(set(table) - set(target_symbols))
+        if unknown:
+            raise ValueError("embedded table has non-target symbols: " + ", ".join(unknown))
+        wrong = sorted(
+            name for name, addr in table.items() if target_symbols[name] != addr
+        )
+        if wrong:
+            raise ValueError("embedded table disagrees with target map: " + ", ".join(wrong))
+    return table
+
 
 
 def make_report(
     cred_path: Path,
     module_path: Path,
-    vmlinux_path: Path | None,
+    target_path: Path | None,
+    target_sha256: str | None,
     required: list[str],
     old_table: dict[str, int],
     symbols: dict[str, int] | None,
     file_off: int,
-    segment_end: int,
+    object_end: int,
     new_len: int | None,
     output_sha256: str | None,
+    parser_note: str,
 ) -> str:
     lines = [
         f"cred_slot: {cred_path}",
         f"module: {module_path}",
     ]
-    if vmlinux_path is not None:
-        lines.append(f"vmlinux: {vmlinux_path}")
+    if target_path is not None:
+        lines.append(f"target_symbols: {target_path}")
+        lines.append(f"target_symbols_sha256: {target_sha256}")
+        lines.append(
+            "target_fingerprint: "
+            f"prepare_creds=0x{TARGET_FINGERPRINT_SYMBOLS['prepare_creds']:x} "
+            f"commit_creds=0x{TARGET_FINGERPRINT_SYMBOLS['commit_creds']:x}"
+        )
     lines.extend(
         [
             f"required_symbols: {len(required)}",
             f"old_embedded_symbols: {len(old_table)}",
             f"embedded_syms_file_offset: 0x{file_off:x}",
-            f"pt_load_file_end: 0x{segment_end:x}",
+            f"embedded_syms_object_end: 0x{object_end:x}",
+            f"embedded_syms_object_size: {object_end - file_off}",
+            f"parser: {parser_note}",
         ]
     )
     if new_len is not None:
         lines.append(f"new_table_bytes: {new_len}")
         lines.append(f"new_table_with_nul_end: 0x{file_off + new_len + 1:x}")
-        lines.append(f"headroom_bytes: {segment_end - (file_off + new_len + 1)}")
+        lines.append(f"headroom_bytes: {object_end - (file_off + new_len + 1)}")
     if output_sha256:
         lines.append(f"output_sha256: {output_sha256}")
 
@@ -367,85 +433,113 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cred-slot", required=True, type=Path)
     parser.add_argument("--module", required=True, type=Path)
-    parser.add_argument("--vmlinux", type=Path)
+    parser.add_argument(
+        "--target-symbols",
+        type=Path,
+        help="authoritative target symbol map (required when patching)",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--report", type=Path)
-    parser.add_argument("--nm")
     parser.add_argument(
         "--verify-only",
         action="store_true",
-        help="only verify that the cred_slot table contains every module undefined symbol",
+        help="only verify the embedded symbol table against the module and target map",
     )
     args = parser.parse_args()
 
     if args.verify_only:
-        if args.vmlinux:
-            parser.error("--verify-only does not take --vmlinux")
         undefined = load_module_undefined(args.module)
         required = sorted(set(undefined) | set(EXTRA_REQUIRED_SYMBOLS))
-        _data, file_off, _blob, table, segment_end = load_cred_table(args.cred_slot)
-        missing = sorted(set(required) - set(table))
-        zero_or_missing = sorted(
-            name for name in required if table.get(name, 0) == 0
+        data, file_off, _blob, table, object_end = load_cred_table(args.cred_slot)
+        target_symbols = None
+        target_sha256 = None
+        if args.target_symbols:
+            target_symbols = load_target_symbols(args.target_symbols)
+            target_sha256 = sha256_bytes(args.target_symbols.read_bytes())
+        verify_embedded_table(
+            data,
+            file_off,
+            object_end,
+            set(required),
+            target_symbols,
         )
+        parser_note = f"strtoull {parser_mode(data)}"
         report = make_report(
             args.cred_slot,
             args.module,
-            None,
+            args.target_symbols,
+            target_sha256,
             required,
             table,
             None,
             file_off,
-            segment_end,
+            object_end,
             None,
-            sha256_bytes(args.cred_slot.read_bytes()),
+            sha256_bytes(data),
+            parser_note,
         )
-        report += f"missing_from_embedded: {len(missing)}\n"
-        if missing:
-            report += "  missing: " + ", ".join(missing) + "\n"
-        if zero_or_missing:
-            report += "  zero_or_missing: " + ", ".join(zero_or_missing) + "\n"
         if args.report:
             write_text_atomic(args.report, report)
         print(report, end="")
-        if missing:
-            print(
-                "ERROR: cred_slot_ksu embedded symbol table is missing required symbols",
-                file=sys.stderr,
-            )
-            return 1
-        print("PASS: cred_slot_ksu contains every undefined symbol in kernelsu.ko")
+        print("PASS: cred_slot_ksu contains every required symbol at its authoritative address")
         return 0
 
-    if not args.vmlinux:
-        parser.error("--vmlinux is required unless --verify-only is used")
+    if not args.target_symbols:
+        parser.error("--target-symbols is required unless --verify-only is used")
     if not args.output:
         parser.error("--output is required unless --verify-only is used")
 
-    data, file_off, old_blob, old_table, segment_end = load_cred_table(args.cred_slot)
+    target_symbols = load_target_symbols(args.target_symbols)
+    target_sha256 = sha256_bytes(args.target_symbols.read_bytes())
+    data, file_off, _old_blob, old_table, object_end = load_cred_table(args.cred_slot)
     undefined = load_module_undefined(args.module)
     required = sorted(set(undefined) | set(EXTRA_REQUIRED_SYMBOLS))
-    nm = find_nm(args.nm)
-    symbols, _ambiguous = resolve_symbols(args.vmlinux, set(required), nm)
-    new_blob = build_table_blob(symbols)
-    end = file_off + len(new_blob) + 1  # include trailing NUL
-    if end > segment_end:
+
+    unknown_old = sorted(set(old_table) - set(target_symbols))
+    if unknown_old:
         raise ValueError(
-            f"new embedded_syms table is too large: ends at 0x{end:x}, "
-            f"PT_LOAD ends at 0x{segment_end:x} "
-            f"(need {end - segment_end} fewer bytes)"
+            "cred_slot has symbols absent from the target map: " + ", ".join(unknown_old)
+        )
+    wrong_old = sorted(
+        name for name, addr in old_table.items() if target_symbols[name] != addr
+    )
+    if wrong_old:
+        raise ValueError(
+            "cred_slot target entries do not match the target map: " + ", ".join(wrong_old)
         )
 
-    # In-place overwrite.  The loader stops at the first NUL, so a shorter
-    # table can leave old bytes after the terminator, but writing a NUL there
-    # is enough; zero the remaining tail up to the old terminator for clarity
-    # if it does not run into the next segment.
-    data[file_off:end] = new_blob + b"\0"
-    old_nul_end = file_off + len(old_blob) + 1
-    if end < old_nul_end:
-        data[end:old_nul_end] = b"\0" * (old_nul_end - end)
+    missing = sorted(set(required) - set(target_symbols))
+    if missing:
+        raise ValueError(
+            "required symbols missing from the target map: " + ", ".join(missing)
+        )
 
-    verify_output(data, file_off, symbols, set(required), segment_end)
+    symbols = {name: target_symbols[name] for name in required}
+    new_blob = build_table_blob(symbols)
+    end = file_off + len(new_blob) + 1  # include trailing NUL
+    if end > object_end:
+        raise ValueError(
+            f"new embedded_syms table is too large: ends at 0x{end:x}, "
+            f"embedded_syms object ends at 0x{object_end:x} "
+            f"(need {end - object_end} fewer bytes)"
+        )
+
+    parser_note = enable_hex_parser(data)
+
+    # In-place overwrite.  The loader stops at the first NUL; clear the rest of
+    # the original embedded_syms object so no stale symbol text remains.
+    data[file_off:end] = new_blob + b"\0"
+    if end < object_end:
+        data[end:object_end] = b"\0" * (object_end - end)
+
+    verify_embedded_table(
+        data,
+        file_off,
+        object_end,
+        set(required),
+        target_symbols,
+        symbols,
+    )
 
     out_path = args.output
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -463,19 +557,21 @@ def main() -> int:
     report = make_report(
         args.cred_slot,
         args.module,
-        args.vmlinux,
+        args.target_symbols,
+        target_sha256,
         required,
         old_table,
         symbols,
         file_off,
-        segment_end,
+        object_end,
         len(new_blob),
         sha256_bytes(data),
+        parser_note,
     )
     if args.report:
         write_text_atomic(args.report, report)
     print(report, end="")
-    print("PASS: patched cred_slot_ksu embedded symbol table")
+    print("PASS: patched cred_slot_ksu embedded symbol table from authoritative target map")
     return 0
 
 

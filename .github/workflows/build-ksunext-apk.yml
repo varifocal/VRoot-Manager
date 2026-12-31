@@ -86,7 +86,8 @@ jobs:
           python3 tools/patch_cred_slot_symbols.py \
             --verify-only \
             --cred-slot app/src/main/assets/cred_slot_ksu \
-            --module app/src/main/assets/kernelsu-patched.ko
+            --module app/src/main/assets/kernelsu-patched.ko \
+            --target-symbols tools/cred_slot_symbols_X216BXXSEEZK5.txt
 
       - name: Package RootHide module asset
         run: |

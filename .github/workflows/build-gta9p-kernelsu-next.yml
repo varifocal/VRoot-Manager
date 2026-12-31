@@ -203,16 +203,14 @@ jobs:
           llvm-strip -d "$BUNDLE/artifacts/kernelsu.ko"
           ls -lh "$BUNDLE/artifacts/kernelsu.ko"
 
-      - name: Patch cred_slot_ksu embedded kernel symbols from target vmlinux
+      - name: Patch cred_slot_ksu embedded kernel symbols from authoritative target map
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/work/out"
           BUNDLE="$RUNNER_TEMP/work/bundle"
-          export PATH="$RUNNER_TEMP/work/clang/bin:$PATH"
           python3 tools/patch_cred_slot_symbols.py \
             --cred-slot app/src/main/assets/cred_slot_ksu \
             --module "$BUNDLE/artifacts/kernelsu.ko" \
-            --vmlinux "$OUT/vmlinux" \
+            --target-symbols tools/cred_slot_symbols_X216BXXSEEZK5.txt \
             --output "$BUNDLE/artifacts/cred_slot_ksu" \
             --report "$BUNDLE/metadata/cred_slot_patch.txt"
           ls -lh "$BUNDLE/artifacts/cred_slot_ksu"
@@ -346,10 +344,12 @@ jobs:
           cat "$BUNDLE/metadata/module_validation.txt"
 
           # Validate that cred_slot_ksu has every symbol needed by kernelsu.ko
+          # at its authoritative X216BXXSEEZK5 address
           python3 tools/patch_cred_slot_symbols.py \
             --verify-only \
             --cred-slot "$BUNDLE/artifacts/cred_slot_ksu" \
             --module "$KO" \
+            --target-symbols tools/cred_slot_symbols_X216BXXSEEZK5.txt \
             --report "$BUNDLE/metadata/cred_slot_validation.txt"
           cat "$BUNDLE/metadata/cred_slot_validation.txt"
 
