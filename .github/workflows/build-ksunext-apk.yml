@@ -24,6 +24,9 @@ jobs:
   build-apk:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
+    env:
+      KSUN_MANAGER_COMMIT: d1b97b83dec503946cb3a0c24b1b0cf24dd03f1a
+      KSUN_MANAGER_SHA256: 97c9c16f3afdc978491fbb3503e663d2c24b0e6e284c25909e09dca278f34579
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -77,6 +80,30 @@ jobs:
           cp "$BUNDLE_DIR/artifacts/ksud" app/src/main/assets/ksud
           cp "$BUNDLE_DIR/artifacts/KernelSU-Next-Manager.apk" app/src/main/assets/ksunext-manager.apk
           cp "$BUNDLE_DIR/artifacts/cred_slot_ksu" app/src/main/assets/cred_slot_ksu
+
+          echo "Fetching matching KernelSU-Next Manager from upstream Build Manager CI for $KSUN_MANAGER_COMMIT..."
+          MANAGER_RUN_ID=$(gh api "repos/KernelSU-Next/KernelSU-Next/actions/workflows/build-manager-ci.yml/runs?head_sha=${KSUN_MANAGER_COMMIT}&status=success&per_page=1" --jq '.workflow_runs[0].id')
+          if [ -z "$MANAGER_RUN_ID" ] || [ "$MANAGER_RUN_ID" = "null" ]; then
+            echo "ERROR: No successful KernelSU-Next Build Manager CI run found for $KSUN_MANAGER_COMMIT"
+            exit 1
+          fi
+          MANAGER_ARTIFACT_URL=$(gh api "repos/KernelSU-Next/KernelSU-Next/actions/runs/${MANAGER_RUN_ID}/artifacts" --jq '.artifacts[] | select(.name == "manager" and .expired == false) | .archive_download_url' | head -n 1)
+          if [ -z "$MANAGER_ARTIFACT_URL" ]; then
+            echo "ERROR: No unexpired manager artifact found in KernelSU-Next run $MANAGER_RUN_ID"
+            exit 1
+          fi
+          MANAGER_DIR="/tmp/ksun-manager"
+          rm -rf "$MANAGER_DIR" "/tmp/ksun-manager.zip"
+          mkdir -p "$MANAGER_DIR"
+          gh api "$MANAGER_ARTIFACT_URL" > /tmp/ksun-manager.zip
+          unzip -q /tmp/ksun-manager.zip -d "$MANAGER_DIR"
+          MANAGER_APK=$(find "$MANAGER_DIR" -maxdepth 2 -type f -name '*.apk' | head -n 1)
+          if [ -z "$MANAGER_APK" ]; then
+            echo "ERROR: Downloaded manager artifact did not contain an APK"
+            exit 1
+          fi
+          echo "${KSUN_MANAGER_SHA256}  $MANAGER_APK" | sha256sum -c -
+          cp "$MANAGER_APK" app/src/main/assets/ksunext-manager.apk
 
           echo "=== Replaced assets SHA-256 ==="
           sha256sum app/src/main/assets/kernelsu-patched.ko app/src/main/assets/ksud app/src/main/assets/ksunext-manager.apk app/src/main/assets/cred_slot_ksu

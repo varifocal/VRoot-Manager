@@ -1,6 +1,7 @@
 package ab.c.ksu
 
 import android.content.Context
+import android.os.Build
 import ab.c.shizuku.ShizukuShellRunner
 import java.io.File
 import java.io.FileOutputStream
@@ -64,6 +65,7 @@ class KsuManagerInstaller(
             ?: return false to "External storage unavailable"
         val workDir = File(baseDir, "manager").apply { mkdirs() }
 
+        val bundledManager = extractBundledManager(workDir, log)
         var releaseTag = "bundled"
         val rawApk: File = try {
             val release = fetchLatestRelease(log)
@@ -72,10 +74,21 @@ class KsuManagerInstaller(
             log("Downloading ${release.assetName}...\n")
             downloadFile(release.downloadUrl, dest)
             log("Downloaded ${dest.length() / 1024} KB.\n")
-            dest
+            val bundledCode = bundledManager?.let { apkVersionCode(it) }
+            val releaseCode = apkVersionCode(dest)
+            if (bundledManager != null && bundledCode != null &&
+                (releaseCode == null || bundledCode >= releaseCode)
+            ) {
+                log("Bundled KernelSU-Next Manager ($bundledCode) matches or is newer than release ($releaseCode); using bundled.\n")
+                dest.delete()
+                releaseTag = "bundled-$bundledCode"
+                bundledManager
+            } else {
+                dest
+            }
         } catch (t: Throwable) {
             log("Online fetch failed (${t.message}); checking bundled KernelSU-Next Manager APK...\n")
-            extractBundledManager(workDir, log)
+            bundledManager
                 ?: return false to "Manager download failed and no bundled APK available: ${t.message}"
         }
 
@@ -116,6 +129,21 @@ class KsuManagerInstaller(
             true to "Installed $label."
         } else {
             false to "Package install failed. Check output log."
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun apkVersionCode(file: File): Long? {
+        return try {
+            val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                ?: return null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                info.versionCode.toLong()
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
