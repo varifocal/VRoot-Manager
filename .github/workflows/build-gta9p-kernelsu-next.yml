@@ -107,11 +107,17 @@ jobs:
           make -C "$KSRC" O="$OUT" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
             KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            GOOGLE_BRANCH="$GOOGLE_BRANCH" \
+            KMI_GENERATION="$KMI_GENERATION" \
+            SEC_LOCALVERSION="$SEC_LOCALVERSION" \
             olddefconfig
 
           make -C "$KSRC" O="$OUT" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
             KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            GOOGLE_BRANCH="$GOOGLE_BRANCH" \
+            KMI_GENERATION="$KMI_GENERATION" \
+            SEC_LOCALVERSION="$SEC_LOCALVERSION" \
             include/generated/utsrelease.h
 
           cat "$OUT/include/generated/utsrelease.h"
@@ -134,6 +140,9 @@ jobs:
           make -j"$(nproc)" -C "$KSRC" O="$OUT" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
             KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            GOOGLE_BRANCH="$GOOGLE_BRANCH" \
+            KMI_GENERATION="$KMI_GENERATION" \
+            SEC_LOCALVERSION="$SEC_LOCALVERSION" \
             Image vmlinux modules 2>&1 | tee "$BUNDLE/logs/kernel_build.log"
 
           echo "=== Verify kernel build outputs ==="
@@ -178,6 +187,9 @@ jobs:
           make -j"$(nproc)" -C "$KSRC" O="$OUT" M="$KSUN/kernel" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
             KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            GOOGLE_BRANCH="$GOOGLE_BRANCH" \
+            KMI_GENERATION="$KMI_GENERATION" \
+            SEC_LOCALVERSION="$SEC_LOCALVERSION" \
             CONFIG_KSU=m \
             CONFIG_KSU_SAMSUNG_DEFEX=y \
             modules 2>&1 | tee "$BUNDLE/logs/kernelsu_build.log"
