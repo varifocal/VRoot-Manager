@@ -283,8 +283,8 @@ private fun ControlsColumn(
                 rows = listOf(
                     { shape ->
                         VdexSwitchItem(
-                            title = "Install KernelSU-Next Manager",
-                            summary = "Fetch latest release from KernelSU-Next/KernelSU-Next (falls back to bundled APK)",
+                            title = "Install matching KernelSU-Next Manager",
+                            summary = "Install bundled manager matching the loaded kernel; avoids older-release downgrades and duplicate managers",
                             icon = Icons.Rounded.Download,
                             checked = state.autoInstallManager,
                             onCheckedChange = onToggleAutoManager,
@@ -294,8 +294,8 @@ private fun ControlsColumn(
                     },
                     { shape ->
                         VdexSwitchItem(
-                            title = "Spoof manager as VRoot",
-                            summary = "Repack APK label to VRoot and re-sign (requires matching .ko key)",
+                            title = "Spoof manager package",
+                            summary = "Install the official-signed spoofed manager (random package ID) and remove conflicting managers",
                             icon = Icons.Rounded.VisibilityOff,
                             checked = state.spoofManagerAsVRoot,
                             onCheckedChange = onToggleSpoofVRoot,
@@ -305,8 +305,8 @@ private fun ControlsColumn(
                     },
                     { shape ->
                         VdexSwitchItem(
-                            title = "Auto-install RootHide",
-                            summary = "Install bundled roothide module after late-load",
+                            title = "Auto-install RootHide + hides",
+                            summary = "Hot-install RootHide, enable SELinux hide/AVC spoof/kernel umount, disable sulog, and clean root artifacts",
                             icon = Icons.Rounded.Shield,
                             checked = state.autoInstallRootHide,
                             onCheckedChange = onToggleAutoRootHide,
@@ -339,11 +339,11 @@ private fun ControlsColumn(
                     { shape ->
                         VdexListItem(
                             title = if (state.spoofManagerAsVRoot) {
-                                "Download & install spoofed VRoot"
+                                "Install official spoofed manager"
                             } else {
-                                "Download & install KernelSU-Next Manager"
+                                "Install matching KernelSU-Next Manager"
                             },
-                            summary = "Pull latest APK from official KernelSU-Next GitHub release",
+                            summary = "Use bundled official-signed APK matching the loaded kernel; removes duplicate managers",
                             icon = Icons.Rounded.Download,
                             shape = shape,
                             enabled = !state.busy,
@@ -352,8 +352,8 @@ private fun ControlsColumn(
                     },
                     { shape ->
                         VdexListItem(
-                            title = "Install RootHide module",
-                            summary = "Install roothide.zip into KernelSU-Next modules",
+                            title = "Apply RootHide + hiding settings",
+                            summary = "Hot-install RootHide; enable SELinux hide, kernel umount, AVC spoof; disable sulog; clean artifacts",
                             icon = Icons.Rounded.Shield,
                             shape = shape,
                             enabled = !state.busy,

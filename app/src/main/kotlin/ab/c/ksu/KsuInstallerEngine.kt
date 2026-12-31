@@ -92,24 +92,38 @@ class KsuInstallerEngine(
             "else echo ROOTHIDE_MISSING; fi\n"
     }
 
-    fun installRootHide(log: (String) -> Unit): Pair<Boolean, String> {
+    fun installRootHide(payloadDir: File?, log: (String) -> Unit): Pair<Boolean, String> {
         val zipFile = try {
             extractRootHideZip()
         } catch (t: Throwable) {
             return false to "Failed to extract roothide.zip: $t"
         }
         val quoted = shellQuote(zipFile.absolutePath)
-        log("Installing RootHide module...\n")
-        val cmd = "cp $quoted /data/local/tmp/roothide.zip && " +
+        val ksudSync = payloadDir
+            ?.let { File(it, "ksud") }
+            ?.takeIf { it.isFile }
+            ?.let { ksud ->
+                "cp ${shellQuote(ksud.absolutePath)} /data/local/tmp/vroot-ksud.new && " +
+                    "chmod 755 /data/local/tmp/vroot-ksud.new && " +
+                    "/system/bin/su -c 'cp /data/local/tmp/vroot-ksud.new /data/adb/ksud && " +
+                    "chmod 755 /data/adb/ksud && rm -f /data/local/tmp/vroot-ksud.new' >/dev/null 2>&1; "
+            } ?: ""
+        val runHidingScript =
+            "/system/bin/su -c 'for s in /data/adb/modules/roothide/late_load.sh " +
+                "/data/adb/modules_update/roothide/late_load.sh; do " +
+                "[ -f \"\$s\" ] && sh \"\$s\"; done' 2>&1"
+        log("Installing root-hiding module and hardening KernelSU-Next features...\n")
+        val cmd = ksudSync +
+            "cp $quoted /data/local/tmp/roothide.zip && " +
             "if [ -x /data/adb/ksud ]; then /system/bin/su -c '/data/adb/ksud module install /data/local/tmp/roothide.zip' 2>&1; " +
             "elif [ -x /data/local/tmp/ksud ]; then /system/bin/su -c '/data/local/tmp/ksud module install /data/local/tmp/roothide.zip' 2>&1; " +
             "else /system/bin/su -c 'mkdir -p /data/adb/modules/roothide && unzip -o /data/local/tmp/roothide.zip -d /data/adb/modules/roothide && chmod 755 /data/adb/modules/roothide/*.sh' 2>&1; fi; " +
-            "RC=\$?; rm -f /data/local/tmp/roothide.zip; " +
-            "if [ \$RC -eq 0 ]; then echo ROOTHIDE_INSTALLED; fi; exit \$RC"
+            "RC=\$?; if [ \$RC -eq 0 ]; then $runHidingScript; echo ROOTHIDE_INSTALLED; fi; " +
+            "rm -f /data/local/tmp/roothide.zip; exit \$RC"
         val (ok, out) = shell.runBlocking(cmd)
         log(out + "\n")
         return if (ok && (out.contains("ROOTHIDE_INSTALLED") || out.contains("__RC__=0"))) {
-            true to "RootHide module installed."
+            true to "Root-hiding module installed and hiding settings applied."
         } else {
             false to "RootHide installation failed. Ensure root is loaded first."
         }

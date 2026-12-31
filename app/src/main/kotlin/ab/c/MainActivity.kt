@@ -191,15 +191,20 @@ class MainActivity : ComponentActivity() {
             }
 
             if (autoRootHide) {
-                setStatus("Installing RootHide module...")
-                val (_, rhMsg) = engine.installRootHide(::appendLog)
+                setStatus("Installing root-hiding module and settings...")
+                val (_, rhMsg) = engine.installRootHide(dir, ::appendLog)
                 appendLog("$rhMsg\n")
             }
 
             if (autoManager) {
-                setStatus(if (spoofVRoot) "Downloading & repacking VRoot..." else "Downloading KernelSU-Next Manager...")
+                setStatus(if (spoofVRoot) "Installing official spoofed manager..." else "Installing matching KernelSU-Next Manager...")
                 val (_, mgrMsg) = managerInstaller.downloadAndInstall(spoofVRoot, ::appendLog)
                 appendLog("$mgrMsg\n")
+            }
+
+            try {
+                dir.deleteRecursively()
+            } catch (_: Throwable) {
             }
 
             val summary = if (alreadyLoaded) {
@@ -233,7 +238,7 @@ class MainActivity : ComponentActivity() {
     private fun runInstallManagerOnly() {
         if (uiState.busy || !shell.hasPermission()) return
         val spoof = uiState.spoofManagerAsVRoot
-        startOperation(if (spoof) "Fetching & repacking VRoot..." else "Fetching KernelSU-Next Manager...")
+        startOperation(if (spoof) "Installing official spoofed manager..." else "Installing matching KernelSU-Next Manager...")
         Thread({
             val (_, msg) = managerInstaller.downloadAndInstall(spoof, ::appendLog)
             finishOperation(msg, uiState.rootState)
@@ -242,9 +247,9 @@ class MainActivity : ComponentActivity() {
 
     private fun runInstallRootHideOnly() {
         if (uiState.busy || !shell.hasPermission()) return
-        startOperation("Installing RootHide module...")
+        startOperation("Installing root-hiding module and settings...")
         Thread({
-            val (_, msg) = engine.installRootHide(::appendLog)
+            val (_, msg) = engine.installRootHide(null, ::appendLog)
             finishOperation(msg, uiState.rootState)
         }, "vroot-roothide").start()
     }
