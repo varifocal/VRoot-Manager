@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "KSUInstaller"
+rootProject.name = "VRootManager"
 include(":app")
