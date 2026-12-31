@@ -103,15 +103,22 @@ jobs:
           cp "$RUNNER_TEMP/work/running_device.config" "$BUNDLE/config/original.config"
           cp "$RUNNER_TEMP/work/running_device.config" "$OUT/.config"
 
-          export android_release="$ANDROID_RELEASE"
-          export kmi_generation="$KMI_GENERATION"
-          export SEC_LOCALVERSION="$SEC_LOCALVERSION"
+          # Populate .scmversion per Samsung/GKI scripts/setlocalversion for non-git OSRC archive
+          printf '%s\n' "-${ANDROID_RELEASE}-${KMI_GENERATION}-${SEC_LOCALVERSION}" > "$KSRC/.scmversion"
 
-          # Run olddefconfig to normalize against exact 6.1.172 Kconfig
+          # Run olddefconfig and prepare to verify UTS_RELEASE upfront
           make -C "$KSRC" O="$OUT" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
             KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
             olddefconfig
+
+          make -C "$KSRC" O="$OUT" \
+            ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
+            KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
+            include/generated/utsrelease.h
+
+          cat "$OUT/include/generated/utsrelease.h"
+          grep -q "\"$EXPECTED_UTS\"" "$OUT/include/generated/utsrelease.h"
 
           cp "$OUT/.config" "$BUNDLE/config/final.config"
           diff -u "$BUNDLE/config/original.config" "$BUNDLE/config/final.config" > "$BUNDLE/config/config.diff" || true
@@ -200,6 +207,9 @@ jobs:
 
           rustup update stable
           rustup target add aarch64-linux-android
+
+          # Ensure rust-embed bin directories exist
+          mkdir -p "$KSUN/userspace/ksud/bin/aarch64" "$KSUN/userspace/ksud/bin/x86_64" "$KSUN/userspace/ksud/bin/riscv64"
 
           # Assemble AArch64 LKM bootstrap object as in upstream ksud.yml
           clang --target=aarch64-linux-gnu -c -nostdlib \
