@@ -25,6 +25,11 @@ jobs:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     env:
+      KSUN_REPO: https://github.com/KernelSU-Next/KernelSU-Next.git
+      KSUN_BRANCH: dev
+      KSUN_COMMIT: d1b97b83dec503946cb3a0c24b1b0cf24dd03f1a
+      KSUN_SAMSUNG_PATCH: tools/patches/ksun-samsung-lateload.patch
+      KSUN_KSUD_PATCH: tools/patches/ksud-install-self-copy.patch
       KSUN_MANAGER_COMMIT: d1b97b83dec503946cb3a0c24b1b0cf24dd03f1a
       KSUN_MANAGER_SHA256: 97c9c16f3afdc978491fbb3503e663d2c24b0e6e284c25909e09dca278f34579
       KSUN_MANAGER_SPOOFED_SHA256: 658506d4f8f5edabb17e9df289795e670d20c8864d97b557a99f932fc14e64bf
@@ -45,6 +50,17 @@ jobs:
           SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Android NDK r29 for ksud
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r29
+
+      - name: Install host build dependencies for ksud
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang llvm libclang-dev libssl-dev pkg-config
 
       - name: Pull latest KernelSU-Next bundle and replace app assets
         env:
@@ -121,6 +137,47 @@ jobs:
             --cred-slot app/src/main/assets/cred_slot_ksu \
             --module app/src/main/assets/kernelsu-patched.ko \
             --target-symbols tools/cred_slot_symbols_X216BXXSEEZK5.txt
+
+      - name: Build patched ksud from matching KernelSU-Next commit
+        run: |
+          set -euo pipefail
+          KSUN="/tmp/KernelSU-Next"
+          rm -rf "$KSUN"
+          git clone "$KSUN_REPO" "$KSUN"
+          git -C "$KSUN" fetch origin "$KSUN_BRANCH"
+          git -C "$KSUN" checkout "$KSUN_COMMIT"
+          git -C "$KSUN" apply --index "$GITHUB_WORKSPACE/$KSUN_SAMSUNG_PATCH"
+          git -C "$KSUN" apply --index "$GITHUB_WORKSPACE/$KSUN_KSUD_PATCH"
+          git -C "$KSUN" -c user.name="VRoot CI" -c user.email="ci@vroot.local" \
+            commit -m "Apply Samsung KDP/RKP/DEFEX and ksud self-install patches"
+          git -C "$KSUN" log -2 --oneline
+
+          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          LLVM_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+          rustup update stable
+          rustup target add aarch64-linux-android
+
+          mkdir -p "$KSUN/userspace/ksud/bin/aarch64" "$KSUN/userspace/ksud/bin/x86_64" "$KSUN/userspace/ksud/bin/riscv64"
+          clang --target=aarch64-linux-gnu -c -nostdlib \
+            -o "$KSUN/userspace/ksud/.lkm_image_bootstrap.o" \
+            "$KSUN/userspace/ksud/src/lkm_image_bootstrap.S"
+
+          export ANDROID_NDK_HOME="$NDK"
+          export ANDROID_NDK_ROOT="$NDK"
+          export CC_aarch64_linux_android="$LLVM_BIN/aarch64-linux-android31-clang"
+          export CXX_aarch64_linux_android="$LLVM_BIN/aarch64-linux-android31-clang++"
+          export AR_aarch64_linux_android="$LLVM_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LLVM_BIN/aarch64-linux-android31-clang"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android -I$SYSROOT/usr/include"
+
+          cargo build --target aarch64-linux-android --release \
+            --manifest-path "$KSUN/userspace/ksud/Cargo.toml"
+          cp "$KSUN/userspace/ksud/target/aarch64-linux-android/release/ksud" app/src/main/assets/ksud
+          chmod 755 app/src/main/assets/ksud
+          sha256sum app/src/main/assets/ksud
+          strings app/src/main/assets/ksud | grep -m1 -E '^3\.4\.2' || true
 
       - name: Package RootHide module asset
         run: |
