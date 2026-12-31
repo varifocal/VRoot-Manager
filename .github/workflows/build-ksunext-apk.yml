@@ -1,0 +1,128 @@
+name: Build VRoot Manager APK (KernelSU-Next)
+
+on:
+  workflow_run:
+    workflows: ["Build Device-Matched KernelSU-Next for SM-X216B (gta9p 6.1.172)"]
+    types: [completed]
+  push:
+    branches: [gta9p-kernelsu-next-build]
+    paths-ignore:
+      - '.github/workflows/build-gta9p-kernelsu-next.yml'
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      ksunext_run_id:
+        description: "Optional KernelSU-Next workflow run ID (leave blank to pull latest successful run)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-apk:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && 'gta9p-kernelsu-next-build' || github.ref }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android SDK 36 & Build-Tools 36.0.0
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Pull latest KernelSU-Next bundle and replace app assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ github.event.inputs.ksunext_run_id }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if [ -n "$UPSTREAM_RUN_ID" ]; then
+            RUN_ID="$UPSTREAM_RUN_ID"
+          elif [ -n "$INPUT_RUN_ID" ]; then
+            RUN_ID="$INPUT_RUN_ID"
+          else
+            RUN_ID=$(gh api "repos/${{ github.repository }}/actions/workflows/build-gta9p-kernelsu-next.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id')
+          fi
+
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "ERROR: No successful build-gta9p-kernelsu-next.yml run found."
+            exit 1
+          fi
+
+          echo "Pulling gta9p-kernelsu-next-bundle from workflow run $RUN_ID..."
+          BUNDLE_DIR="/tmp/ksunext-bundle"
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR"
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n gta9p-kernelsu-next-bundle -D "$BUNDLE_DIR"
+
+          test -f "$BUNDLE_DIR/artifacts/kernelsu.ko"
+          test -f "$BUNDLE_DIR/artifacts/ksud"
+          test -f "$BUNDLE_DIR/artifacts/KernelSU-Next-Manager.apk"
+
+          cp "$BUNDLE_DIR/artifacts/kernelsu.ko" app/src/main/assets/kernelsu-patched.ko
+          cp "$BUNDLE_DIR/artifacts/ksud" app/src/main/assets/ksud
+          cp "$BUNDLE_DIR/artifacts/KernelSU-Next-Manager.apk" app/src/main/assets/ksunext-manager.apk
+
+          echo "=== Replaced assets SHA-256 ==="
+          sha256sum app/src/main/assets/kernelsu-patched.ko app/src/main/assets/ksud app/src/main/assets/ksunext-manager.apk
+          echo "=== LKM vermagic ==="
+          strings app/src/main/assets/kernelsu-patched.ko | grep -m1 '^vermagic=' || true
+
+      - name: Package RootHide module asset
+        run: |
+          python3 - << 'EOF'
+          import os, zipfile
+          src = "modules/roothide"
+          dst = "app/src/main/assets/roothide.zip"
+          with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
+              for root, _, files in os.walk(src):
+                  for f in sorted(files):
+                      p = os.path.join(root, f)
+                      zf.write(p, os.path.relpath(p, src))
+          EOF
+
+      - name: Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Verify KernelSU-Next assets in built APK
+        run: |
+          python3 - << 'EOF'
+          import hashlib, zipfile
+          apk_path = "app/build/outputs/apk/debug/app-debug.apk"
+          checks = {
+              "assets/kernelsu-patched.ko": "app/src/main/assets/kernelsu-patched.ko",
+              "assets/ksud": "app/src/main/assets/ksud",
+              "assets/ksunext-manager.apk": "app/src/main/assets/ksunext-manager.apk",
+              "assets/roothide.zip": "app/src/main/assets/roothide.zip",
+          }
+          with zipfile.ZipFile(apk_path) as zf:
+              for apk_entry, local_path in checks.items():
+                  expected = hashlib.sha256(open(local_path, "rb").read()).hexdigest()
+                  actual = hashlib.sha256(zf.read(apk_entry)).hexdigest()
+                  assert expected == actual, f"Mismatch for {apk_entry}: {actual} != {expected}"
+                  print(f"OK {apk_entry}: {actual}")
+          EOF
+
+      - name: Prepare release artifact
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VRootManager-ksunext-debug.apk
+
+      - name: Upload KernelSU-Next Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VRootManager-ksunext-debug
+          path: app/build/outputs/apk/debug/VRootManager-ksunext-debug.apk
