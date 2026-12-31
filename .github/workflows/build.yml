@@ -18,17 +18,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK 36 & Build-Tools 36.0.0
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Package RootHide module asset
         run: |
-          python3 -c '
+          python3 - << 'EOF'
           import os, zipfile
           src = "modules/roothide"
           dst = "app/src/main/assets/roothide.zip"
@@ -37,10 +35,12 @@ jobs:
                   for f in sorted(files):
                       p = os.path.join(root, f)
                       zf.write(p, os.path.relpath(p, src))
-          '
+          EOF
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
 
       - name: Prepare release artifact
         run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VRootManager-debug.apk
