@@ -190,12 +190,19 @@ jobs:
             GOOGLE_BRANCH="$GOOGLE_BRANCH" \
             KMI_GENERATION="$KMI_GENERATION" \
             SEC_LOCALVERSION="$SEC_LOCALVERSION" \
+            KBUILD_MODPOST_WARN=1 \
             CONFIG_KSU=m \
             CONFIG_KSU_SAMSUNG_DEFEX=y \
             modules 2>&1 | tee "$BUNDLE/logs/kernelsu_build.log"
 
+          # Verify all symbols against matching vmlinux using KernelSU-Next's check_symbol tool
+          clang "$KSUN/kernel/tools/check_symbol.c" -o "$RUNNER_TEMP/work/check_symbol"
+          "$RUNNER_TEMP/work/check_symbol" "$KSUN/kernel/kernelsu.ko" "$OUT/vmlinux" 2>&1 | tee -a "$BUNDLE/logs/kernelsu_build.log"
+
           ls -lh "$KSUN/kernel/kernelsu.ko"
           cp "$KSUN/kernel/kernelsu.ko" "$BUNDLE/artifacts/kernelsu.ko"
+          llvm-strip -d "$BUNDLE/artifacts/kernelsu.ko"
+          ls -lh "$BUNDLE/artifacts/kernelsu.ko"
 
       - name: Build ksud (aarch64-linux-android) from matching commit
         run: |
@@ -243,6 +250,7 @@ jobs:
       - name: Static validation of kernelsu.ko, ksud, and Manager APK
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/work/clang/bin:$PATH"
           OUT="$RUNNER_TEMP/work/out"
           BUNDLE="$RUNNER_TEMP/work/bundle"
           KO="$BUNDLE/artifacts/kernelsu.ko"
@@ -260,11 +268,14 @@ jobs:
             echo "=== MODINFO ==="
             modinfo "$KO"
             echo ""
+            echo "=== KERNELSU-NEXT CHECK_SYMBOL VS VMLINUX ==="
+            "$RUNNER_TEMP/work/check_symbol" "$KO" "$OUT/vmlinux"
+            echo ""
             echo "=== SYMBOL & MODVERSIONS CROSS-CHECK ==="
-            python3 - "$KO" "$OUT/Module.symvers" << 'PYEOF'
+            python3 - "$KO" "$OUT/Module.symvers" "$OUT/vmlinux" << 'PYEOF'
           import subprocess, sys, struct
 
-          ko, symvers_path = sys.argv[1], sys.argv[2]
+          ko, symvers_path, vmlinux_path = sys.argv[1], sys.argv[2], sys.argv[3]
           symvers = {}
           with open(symvers_path, "r") as f:
               for line in f:
@@ -272,18 +283,30 @@ jobs:
                   if len(parts) >= 2:
                       symvers[parts[1]] = int(parts[0], 16)
 
+          # Load all vmlinux symbols
+          vmlinux_syms = set()
+          nm_vm = subprocess.check_output(["llvm-nm", "--defined-only", vmlinux_path], text=True)
+          for line in nm_vm.splitlines():
+              parts = line.split()
+              if len(parts) >= 3:
+                  vmlinux_syms.add(parts[2])
+
           # Check undefined symbols via nm -u
-          nm_out = subprocess.check_output(["nm", "-u", ko], text=True)
+          nm_out = subprocess.check_output(["llvm-nm", "-u", ko], text=True)
           undef = [l.split()[-1] for l in nm_out.splitlines() if l.strip()]
-          missing_undef = [s for s in undef if s not in symvers]
-          print(f"Undefined symbols in kernelsu.ko: {len(undef)}")
-          print(f"Undefined symbols missing from Module.symvers: {len(missing_undef)}")
-          if missing_undef:
-              print("MISSING:", missing_undef)
+          in_symvers = [s for s in undef if s in symvers]
+          in_vmlinux_only = [s for s in undef if s not in symvers and s in vmlinux_syms]
+          truly_missing = [s for s in undef if s not in symvers and s not in vmlinux_syms]
+          print(f"Total undefined symbols in kernelsu.ko: {len(undef)}")
+          print(f"  - Exported in Module.symvers: {len(in_symvers)}")
+          print(f"  - Non-exported in vmlinux (late-load resolved): {len(in_vmlinux_only)}")
+          print(f"  - Unexplained / missing from both: {len(truly_missing)}")
+          if truly_missing:
+              print("UNEXPLAINED MISSING:", truly_missing)
 
           # Parse __versions section (each entry is 64 bytes: 8-byte CRC + 56-byte name)
           objcopy_out = subprocess.check_output(
-              ["objcopy", "--dump-section", "__versions=/dev/stdout", ko, "/dev/null"]
+              ["llvm-objcopy", "--dump-section", "__versions=/dev/stdout", ko, "/dev/null"]
           )
           count = len(objcopy_out) // 64
           mismatches = []
@@ -301,13 +324,13 @@ jobs:
                   mismatches.append((name, hex(crc), hex(expected)))
               else:
                   matched += 1
-          print(f"__versions entries checked: {matched} matched, {len(mismatches)} mismatched")
+          print(f"__versions CRC entries checked: {matched} matched, {len(mismatches)} mismatched")
           if mismatches:
               print("MISMATCHES:", mismatches)
               sys.exit(1)
-          if missing_undef:
+          if truly_missing:
               sys.exit(1)
-          print("PASS: All module symbols and modversions CRCs match Module.symvers exactly.")
+          print("PASS: All __versions CRCs match Module.symvers and all undefined symbols exist in vmlinux.")
           PYEOF
           } > "$BUNDLE/metadata/module_validation.txt"
           cat "$BUNDLE/metadata/module_validation.txt"
