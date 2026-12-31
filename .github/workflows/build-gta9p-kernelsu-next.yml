@@ -20,7 +20,7 @@ jobs:
       KSUN_MANAGER_SHA256: 774a5511f7034a4930e881114e202319cbdc34c5aaaa5c7c6b6d2902364e4c58
       CLANG_VERSION: r487747c
       CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz
-      ANDROID_RELEASE: android14
+      GOOGLE_BRANCH: android14-6.1
       KMI_GENERATION: "11"
       SEC_LOCALVERSION: 32532371-abX216BXXSEEZK5
       EXPECTED_UTS: 6.1.172-android14-11-32532371-abX216BXXSEEZK5
@@ -103,10 +103,7 @@ jobs:
           cp "$RUNNER_TEMP/work/running_device.config" "$BUNDLE/config/original.config"
           cp "$RUNNER_TEMP/work/running_device.config" "$OUT/.config"
 
-          # Populate .scmversion per Samsung/GKI scripts/setlocalversion for non-git OSRC archive
-          printf '%s\n' "-${ANDROID_RELEASE}-${KMI_GENERATION}-${SEC_LOCALVERSION}" > "$KSRC/.scmversion"
-
-          # Run olddefconfig and prepare to verify UTS_RELEASE upfront
+          # Run olddefconfig and verify UTS_RELEASE via Samsung's native GOOGLE_BRANCH/KMI_GENERATION/SEC_LOCALVERSION
           make -C "$KSRC" O="$OUT" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
             KCFLAGS="-D__ANDROID_COMMON_KERNEL__" \
@@ -133,10 +130,6 @@ jobs:
           OUT="$RUNNER_TEMP/work/out"
           BUNDLE="$RUNNER_TEMP/work/bundle"
           export PATH="$RUNNER_TEMP/work/clang/bin:$PATH"
-
-          export android_release="$ANDROID_RELEASE"
-          export kmi_generation="$KMI_GENERATION"
-          export SEC_LOCALVERSION="$SEC_LOCALVERSION"
 
           make -j"$(nproc)" -C "$KSRC" O="$OUT" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
@@ -181,10 +174,6 @@ jobs:
           git -C "$KSUN" fetch origin "$KSUN_BRANCH"
           git -C "$KSUN" checkout "$KSUN_COMMIT"
           git -C "$KSUN" log -1 --stat
-
-          export android_release="$ANDROID_RELEASE"
-          export kmi_generation="$KMI_GENERATION"
-          export SEC_LOCALVERSION="$SEC_LOCALVERSION"
 
           make -j"$(nproc)" -C "$KSRC" O="$OUT" M="$KSUN/kernel" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
