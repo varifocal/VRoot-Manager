@@ -26,11 +26,27 @@ jobs:
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
+      - name: Package RootHide module asset
+        run: |
+          python3 -c '
+          import os, zipfile
+          src = "modules/roothide"
+          dst = "app/src/main/assets/roothide.zip"
+          with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
+              for root, _, files in os.walk(src):
+                  for f in sorted(files):
+                      p = os.path.join(root, f)
+                      zf.write(p, os.path.relpath(p, src))
+          '
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Prepare release artifact
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VRootManager-debug.apk
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: KSUInstaller-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: VRootManager-debug
+          path: app/build/outputs/apk/debug/VRootManager-debug.apk
