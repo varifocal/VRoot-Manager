@@ -1,0 +1,21 @@
+diff --git a/userspace/ksud/src/utils.rs b/userspace/ksud/src/utils.rs
+index 129d4262..1112d492 100644
+--- a/userspace/ksud/src/utils.rs
++++ b/userspace/ksud/src/utils.rs
+@@ -231,11 +231,11 @@ fn link_ksud_to_bin() -> Result<()> {
+ 
+ pub fn install(libadbroot: Option<PathBuf>) -> Result<()> {
+     ensure_dir_exists(defs::ADB_DIR)?;
+-    let _ = std::fs::remove_file(defs::DAEMON_PATH);
+-    std::fs::copy(
+-        std::env::current_exe().with_context(|| "Failed to get self exe path")?,
+-        defs::DAEMON_PATH,
+-    )?;
++    let self_exe = std::env::current_exe().with_context(|| "Failed to get self exe path")?;
++    if self_exe != Path::new(defs::DAEMON_PATH) {
++        let _ = std::fs::remove_file(defs::DAEMON_PATH);
++        std::fs::copy(&self_exe, defs::DAEMON_PATH)?;
++    }
+     restorecon::lsetfilecon(defs::DAEMON_PATH, restorecon::KSU_CON)?;
+     // install binary assets
+     assets::ensure_binaries(false).with_context(|| "Failed to extract assets")?;

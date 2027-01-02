@@ -283,8 +283,8 @@ private fun ControlsColumn(
                 rows = listOf(
                     { shape ->
                         VdexSwitchItem(
-                            title = "Install KernelSU Manager",
-                            summary = "Fetch latest release from tiann/KernelSU after root loads",
+                            title = "Install matching KernelSU-Next Manager",
+                            summary = "Install bundled manager matching the loaded kernel; avoids older-release downgrades and duplicate managers",
                             icon = Icons.Rounded.Download,
                             checked = state.autoInstallManager,
                             onCheckedChange = onToggleAutoManager,
@@ -294,8 +294,8 @@ private fun ControlsColumn(
                     },
                     { shape ->
                         VdexSwitchItem(
-                            title = "Spoof manager as VRoot",
-                            summary = "Repack APK label to VRoot and re-sign (requires matching .ko key)",
+                            title = "Spoof manager package",
+                            summary = "Install the official-signed spoofed manager (random package ID) and remove conflicting managers",
                             icon = Icons.Rounded.VisibilityOff,
                             checked = state.spoofManagerAsVRoot,
                             onCheckedChange = onToggleSpoofVRoot,
@@ -305,8 +305,8 @@ private fun ControlsColumn(
                     },
                     { shape ->
                         VdexSwitchItem(
-                            title = "Auto-install RootHide",
-                            summary = "Install bundled roothide module after late-load",
+                            title = "Auto-install RootHide + hides",
+                            summary = "Hot-install RootHide, enable SELinux hide/AVC spoof/kernel umount, disable sulog, and clean root artifacts",
                             icon = Icons.Rounded.Shield,
                             checked = state.autoInstallRootHide,
                             onCheckedChange = onToggleAutoRootHide,
@@ -329,7 +329,7 @@ private fun ControlsColumn(
                     { shape ->
                         VdexListItem(
                             title = "Check root status",
-                            summary = "Verify su access, kernelsu module, and RootHide",
+                            summary = "Verify su access, KernelSU-Next module, ksud UAPI, and RootHide",
                             icon = Icons.Rounded.CheckCircle,
                             shape = shape,
                             enabled = !state.busy,
@@ -339,11 +339,11 @@ private fun ControlsColumn(
                     { shape ->
                         VdexListItem(
                             title = if (state.spoofManagerAsVRoot) {
-                                "Download & install spoofed VRoot"
+                                "Install official spoofed manager"
                             } else {
-                                "Download & install KernelSU Manager"
+                                "Install matching KernelSU-Next Manager"
                             },
-                            summary = "Pull latest APK from official tiann/KernelSU GitHub release",
+                            summary = "Use bundled official-signed APK matching the loaded kernel; removes duplicate managers",
                             icon = Icons.Rounded.Download,
                             shape = shape,
                             enabled = !state.busy,
@@ -352,8 +352,8 @@ private fun ControlsColumn(
                     },
                     { shape ->
                         VdexListItem(
-                            title = "Install RootHide module",
-                            summary = "Install roothide.zip into KernelSU modules",
+                            title = "Apply RootHide + hiding settings",
+                            summary = "Hot-install RootHide; enable SELinux hide, kernel umount, AVC spoof; disable sulog; clean artifacts",
                             icon = Icons.Rounded.Shield,
                             shape = shape,
                             enabled = !state.busy,
@@ -446,9 +446,9 @@ private fun HeroRootCard(
         Column(Modifier.weight(1f)) {
             Text(
                 text = when (state.rootState) {
-                    RootState.LOADED -> "KernelSU active"
+                    RootState.LOADED -> "KernelSU-Next active"
                     RootState.NOT_LOADED -> "Ready to root"
-                    RootState.UNKNOWN -> "KernelSU late-load"
+                    RootState.UNKNOWN -> "KernelSU-Next late-load"
                 },
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.onSurface,
@@ -456,7 +456,7 @@ private fun HeroRootCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = state.statusMessage ?: "Late-load KSU via Shizuku (shell uid 2000)",
+                text = state.statusMessage ?: "Late-load KernelSU-Next via Shizuku (shell uid 2000)",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 maxLines = 2,
